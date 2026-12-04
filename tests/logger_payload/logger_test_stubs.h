@@ -11,6 +11,7 @@ namespace lidar {
 namespace test {
 
 void ResetLoggerCommandCapture();
+void SetLoggerStoreResult(bool result);
 int LoggerCommandCount();
 DeviceLoggerFilePushReponse LastLoggerResponse();
 int LoggerHandlerInitCount();

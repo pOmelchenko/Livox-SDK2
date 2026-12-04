@@ -34,6 +34,7 @@
 #include "comm/generate_seq.h"
 
 #include <cstddef>
+#include <algorithm>
 #include <map>
 #include <iomanip>
 #include <chrono>
@@ -51,6 +52,25 @@ namespace lidar {
 constexpr uint16_t kMaxExceptionLogCachSizeMb = 200;
 constexpr uint16_t kExceptionLogCacheRatio = 1;
 constexpr uint16_t kRealtimeLogCacheRatio = 3;
+
+uint64_t GetCompletedLogFileCount(const std::string& path) {
+  if (!IsDirectoryExits(path)) {
+    return 0;
+  }
+  std::multimap<std::string, std::string> files;
+  return GetFileNames(path, files) ? files.size() : 0;
+}
+
+uint64_t GetLogFileLimit(uint64_t byte_limit) {
+  return byte_limit == 0
+      ? 0
+      : std::min<uint64_t>(
+            65536, std::max<uint64_t>(1, byte_limit / 4096));
+}
+
+bool QuotaReached(uint64_t usage, uint64_t limit) {
+  return limit == 0 ? usage != 0 : usage >= limit;
+}
 
 LoggerManager::LoggerManager()
     : log_enable_(false),
@@ -90,13 +110,16 @@ bool LoggerManager::Init(std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_p
   // Only 200 MB of exception log space will be allocated.
   if (lidar_logger_cfg_ptr->lidar_log_cache_size > 
       kMaxExceptionLogCachSizeMb * (kExceptionLogCacheRatio + kRealtimeLogCacheRatio) / kExceptionLogCacheRatio) {
-    max_exceptionlog_cache_size_ = kMaxExceptionLogCachSizeMb * 1024 * 1024;
-    max_realtimelog_cache_size_ = (lidar_logger_cfg_ptr->lidar_log_cache_size - kMaxExceptionLogCachSizeMb) * 1024 * 1024;
+    max_exceptionlog_cache_size_ =
+        kMaxExceptionLogCachSizeMb * 1024ULL * 1024ULL;
+    max_realtimelog_cache_size_ =
+        (lidar_logger_cfg_ptr->lidar_log_cache_size -
+         kMaxExceptionLogCachSizeMb) * 1024ULL * 1024ULL;
   } else {
     max_realtimelog_cache_size_ = (lidar_logger_cfg_ptr->lidar_log_cache_size * kRealtimeLogCacheRatio /
-                                   (kExceptionLogCacheRatio + kRealtimeLogCacheRatio)) * 1024 * 1024;
+                                   (kExceptionLogCacheRatio + kRealtimeLogCacheRatio)) * 1024ULL * 1024ULL;
     max_exceptionlog_cache_size_ = (lidar_logger_cfg_ptr->lidar_log_cache_size * kExceptionLogCacheRatio /
-                                    (kExceptionLogCacheRatio + kRealtimeLogCacheRatio)) * 1024 * 1024;
+                                    (kExceptionLogCacheRatio + kRealtimeLogCacheRatio)) * 1024ULL * 1024ULL;
   }
 
   if (!InitLoggerSavePath(lidar_logger_cfg_ptr->lidar_log_path)) {
@@ -104,12 +127,36 @@ bool LoggerManager::Init(std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_p
     return false;
   }
   
-  if (!ChangeHiddenFiles(lidar_logger_cfg_ptr->lidar_log_path)) {
+  if (!ChangeHiddenFiles(log_root_path_)) {
     LOG_ERROR("Change hidden files to normal files failed");
   }
 
+  const std::string realtime_path = log_root_path_ +
+      (log_root_path_.back() == '/' ? "" : "/") + "type_0";
+  const std::string exception_path = log_root_path_ +
+      (log_root_path_.back() == '/' ? "" : "/") + "type_1";
+  const uint64_t realtime_usage = IsDirectoryExits(realtime_path)
+      ? GetDirTotalSize(realtime_path)
+      : 0;
+  const uint64_t exception_usage = IsDirectoryExits(exception_path)
+      ? GetDirTotalSize(exception_path)
+      : 0;
+  const uint64_t realtime_files = GetCompletedLogFileCount(realtime_path);
+  const uint64_t exception_files = GetCompletedLogFileCount(exception_path);
+  resource_budget_ = std::make_shared<LoggerResourceBudget>(
+      max_realtimelog_cache_size_, max_exceptionlog_cache_size_,
+      realtime_usage, exception_usage, realtime_files, exception_files);
+
   log_cycle_delete_enable_.store(true);
   cycle_delete_thread_ = std::make_shared<std::thread>(&LoggerManager::CycleDelete, this);
+  if (QuotaReached(realtime_usage, max_realtimelog_cache_size_) ||
+      QuotaReached(exception_usage, max_exceptionlog_cache_size_) ||
+      QuotaReached(realtime_files,
+                   GetLogFileLimit(max_realtimelog_cache_size_)) ||
+      QuotaReached(exception_files,
+                   GetLogFileLimit(max_exceptionlog_cache_size_))) {
+    RequestCleanup(true);
+  }
 
   return true;
 }
@@ -157,6 +204,9 @@ void LoggerManager::RemoveDevice(const uint32_t handle) {
 
 livox_status LoggerManager::StartLogger(const uint32_t handle, const LivoxLidarLogType log_type,
     LivoxLidarLoggerCallback cb, void* client_data) {
+  if (!IsSupportedLogType(static_cast<uint8_t>(log_type))) {
+    return kLivoxLidarStatusNotSupported;
+  }
   {
     std::lock_guard<std::mutex> state_lock(state_mutex_);
     if (!log_enable_.load() || is_destroy_.load()) {
@@ -166,7 +216,9 @@ livox_status LoggerManager::StartLogger(const uint32_t handle, const LivoxLidarL
     if (handlers_.find(handle) == handlers_.end()) {
       if (devices_info_.find(handle) != devices_info_.end()) {
         auto serial_num = devices_info_[handle].sn;
-        handlers_[handle] = std::make_shared<LoggerHandler>(log_root_path_, serial_num);
+        handlers_[handle] = std::make_shared<LoggerHandler>(
+            log_root_path_, serial_num, handle, resource_budget_,
+            [this] { RequestCleanup(true); });
         handlers_[handle]->Init();
       }
     }
@@ -215,9 +267,21 @@ void LoggerManager::Handler(uint32_t handle, uint16_t lidar_port, uint8_t *buf, 
     return;
   }
 
-  uint8_t flag = data->flag;
+  if (!IsSupportedLogType(data->log_type)) {
+    return;
+  }
 
-  if (flag & 1) {
+  uint8_t flag = data->flag;
+  bool admitted = false;
+  if (flag & (1 << 1)) {
+    admitted = OnLoggerCreate(handle, data);
+  } else if (flag & (1 << 2)) {
+    admitted = OnLoggerStopped(handle, data);
+  } else {
+    admitted = OnLoggerTransfer(handle, data);
+  }
+
+  if (admitted && (flag & 1)) {
     DeviceLoggerFilePushReponse response = {};
     response.ret_code = 0x00;
     response.log_type = data->log_type;
@@ -228,60 +292,108 @@ void LoggerManager::Handler(uint32_t handle, uint16_t lidar_port, uint8_t *buf, 
                                                            (uint8_t*)&response, sizeof(DeviceLoggerFilePushReponse),
                                                            MakeCommandCallback<DeviceLoggerFilePushReponse>(nullptr, nullptr)); //Send ACK
   }
-
-  if (flag & (1 << 1)) {
-    OnLoggerCreate(handle, data);
-    return;
-  }
-
-  if (flag & (1 << 2)) {
-    OnLoggerStopped(handle, data);
-    return;
-  }
-
-  OnLoggerTransfer(handle, data);
 }
 
-void LoggerManager::OnLoggerCreate(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
+bool LoggerManager::OnLoggerCreate(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
   if (handlers_.find(handle) == handlers_.end()) {
     if (devices_info_.find(handle) != devices_info_.end()) {
       auto serial_num = devices_info_[handle].sn;
-      handlers_[handle] = std::make_shared<LoggerHandler>(log_root_path_, serial_num);
+      handlers_[handle] = std::make_shared<LoggerHandler>(
+          log_root_path_, serial_num, handle, resource_budget_,
+          [this] { RequestCleanup(true); });
       handlers_[handle]->Init();
     }
   }
 
   const auto it = handlers_.find(handle);
-  if (it == handlers_.end() || !it->second) return;
+  if (it == handlers_.end() || !it->second) return false;
   auto & handler = it->second;
-  handler->StoreLogBag(data, static_cast<uint8_t>(Flag::kCreateFile));
+  const bool admitted = handler->StoreLogBag(
+      data, static_cast<uint8_t>(Flag::kCreateFile));
+  if (!admitted && handler->TakeCleanupRequest()) {
+    RequestCleanup();
+  }
+  return admitted;
 }
 
-void LoggerManager::OnLoggerStopped(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
+bool LoggerManager::OnLoggerStopped(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
   if (handlers_.find(handle) == handlers_.end()) {
     LOG_INFO("LogType: {} Stop! File doesn't create", (int)data->log_type);
-    return;
+    return false;
   }
 
   auto & handler = handlers_[handle];
-
-  handler->StoreLogBag(data, static_cast<uint8_t>(Flag::kEndFile));
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    cond_ = true;
-    cv_.notify_one();
+  if (!handler->StoreLogBag(data, static_cast<uint8_t>(Flag::kEndFile))) {
+    if (handler->TakeCleanupRequest()) {
+      RequestCleanup();
+    }
+    return false;
   }
+
+  return true;
 }
 
-void LoggerManager::OnLoggerTransfer(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
+bool LoggerManager::OnLoggerTransfer(const uint32_t handle, DeviceLoggerFilePushRequest* data) {
   if (handlers_.find(handle) == handlers_.end()) {
     LOG_ERROR("LogType : {} File doesn't create", (int)data->log_type);
-    return;
+    return false;
   }
   auto & handler = handlers_[handle];
 
-  handler->StoreLogBag(data, static_cast<uint8_t>(Flag::kTransferData));
+  const bool admitted = handler->StoreLogBag(
+      data, static_cast<uint8_t>(Flag::kTransferData));
+  if (!admitted && handler->TakeCleanupRequest()) {
+    RequestCleanup();
+  }
+  return admitted;
+}
+
+void LoggerManager::RequestCleanup(bool force) {
+  if (force) {
+    cleanup_sticky_.store(false);
+    cleanup_pending_.store(false);
+  } else {
+    cleanup_sticky_.store(true);
+  }
+  if (cleanup_pending_.exchange(true)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  cond_ = true;
+  cv_.notify_one();
+}
+
+bool LoggerManager::TrimLogDirectory(
+    uint8_t log_type, const std::string& path, uint64_t limit,
+    std::multimap<std::string, std::string>* files) {
+  if (!files || !IsDirectoryExits(path)) {
+    return false;
+  }
+  if (!GetFileNames(path, *files)) {
+    LOG_ERROR("Can not get filenames in this directory: {}", path);
+    return false;
+  }
+  const uint64_t file_limit = GetLogFileLimit(limit);
+  bool removed_file = false;
+  while (((resource_budget_ && resource_budget_->NeedsDiskCleanup(log_type)) ||
+          files->size() >= file_limit) &&
+         !files->empty()) {
+    const std::string file_path = path + "/" + files->begin()->second;
+    uint64_t file_size = 0;
+    if (GetRegularFileSize(file_path, file_size) &&
+        remove(file_path.c_str()) == 0) {
+      removed_file = true;
+      if (resource_budget_) {
+        resource_budget_->ReleaseCompletedFile(
+            log_type, files->begin()->second, file_size);
+      }
+    } else {
+      LOG_WARN("Failed to remove logger file: {}", file_path);
+    }
+    files->erase(files->begin());
+  }
+  files->clear();
+  return removed_file;
 }
 
 void LoggerManager::CycleDelete() {
@@ -292,26 +404,15 @@ void LoggerManager::CycleDelete() {
     std::unique_lock<std::mutex> lock(mutex_);
     cv_.wait_for(lock, std::chrono::seconds(600), [&]{ return cond_; });
 
-    if (IsDirectoryExits(realtime_log_save_path_) && (GetDirTotalSize(realtime_log_save_path_) > max_realtimelog_cache_size_)) {
-      if (!GetFileNames(realtime_log_save_path_, realtime_files_)) {
-        LOG_ERROR("Can not get filenames in this directory: {}", realtime_log_save_path_);
-      }
-      while (GetDirTotalSize(realtime_log_save_path_) > max_realtimelog_cache_size_ && realtime_files_.begin() != realtime_files_.end()) {
-        remove((realtime_log_save_path_ + "/" + realtime_files_.begin()->second).c_str());
-        realtime_files_.erase(realtime_files_.begin());
-      }
-      realtime_files_.clear();
-    }
-
-    if (IsDirectoryExits(exception_log_save_path_) && GetDirTotalSize(exception_log_save_path_) > max_exceptionlog_cache_size_) {
-      if (!GetFileNames(exception_log_save_path_, exception_files_)) {
-        LOG_ERROR("Can not get filenames in this directory: {}", exception_log_save_path_);
-      }
-      while (GetDirTotalSize(exception_log_save_path_) > max_exceptionlog_cache_size_ && exception_files_.begin() != exception_files_.end()) {
-        remove((exception_log_save_path_ + "/" + exception_files_.begin()->second).c_str());
-        exception_files_.erase(exception_files_.begin());
-      }
-      exception_files_.clear();
+    const bool removed_realtime = TrimLogDirectory(
+        0, realtime_log_save_path_, max_realtimelog_cache_size_,
+        &realtime_files_);
+    const bool removed_exception = TrimLogDirectory(
+        1, exception_log_save_path_, max_exceptionlog_cache_size_,
+        &exception_files_);
+    if (removed_realtime || removed_exception || !cleanup_sticky_.load()) {
+      cleanup_sticky_.store(false);
+      cleanup_pending_.store(false);
     }
     cond_ = false;
   }
@@ -329,6 +430,10 @@ void LoggerManager::StopAllLogger() {
 
 livox_status LoggerManager::StopLogger(const uint32_t handle, const LivoxLidarLogType log_type,
     LivoxLidarLoggerCallback cb, void* client_data) {
+
+  if (!IsSupportedLogType(static_cast<uint8_t>(log_type))) {
+    return kLivoxLidarStatusNotSupported;
+  }
 
   LOG_INFO("Stop Logger handler: {}, log_type: {}", handle, log_type);
 
@@ -402,6 +507,7 @@ void LoggerManager::Destory() {
   log_enable_.store(false);
   devices_info_.clear();
   comm_port_.reset();
+  resource_budget_.reset();
   is_destroy_.store(true);
 }
 

@@ -172,6 +172,26 @@ DetectionData Device() {
 }
 void TestDiagnosticManagers(const char* directory) {
   auto device = Device();
+  {
+    auto queue_budget = std::make_shared<detail::DiagnosticByteBudget>(1024u);
+    auto rate_limiter = std::make_shared<detail::DiagnosticRateLimiter>(
+        1024u, 1024u);
+    auto disk_budget = std::make_shared<detail::DiagnosticByteBudget>(
+        sizeof(LivoxLidarDebugPointCloudFileHeader) + 4u);
+    auto file_budget = std::make_shared<detail::DiagnosticByteBudget>(1u);
+    DebugPointCloudHandler bounded_debug(
+        99u, "bounded-debug", device.dev_type, directory,
+        queue_budget, rate_limiter, disk_budget, file_budget);
+    uint8_t first_payload[] = {1, 2, 3, 4};
+    uint8_t overflow_payload[] = {5};
+    Require(bounded_debug.Enable(true), "enable bounded debug capture");
+    Require(bounded_debug.StoreData(first_payload, sizeof(first_payload)),
+            "debug capture admits data within its disk budget");
+    Require(!bounded_debug.StoreData(
+                overflow_payload, sizeof(overflow_payload)) &&
+                !bounded_debug.IsAccepting(),
+            "debug capture stops admission at its disk budget");
+  }
   auto& debug = DebugPointCloudManager::GetInstance();
   Require(!debug.SetStorePath(""), "reject an empty debug path");
   Require(debug.SetStorePath("/") && debug.SetStorePath(directory), "preserve a root path");

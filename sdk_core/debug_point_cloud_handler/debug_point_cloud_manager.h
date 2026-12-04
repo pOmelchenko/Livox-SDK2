@@ -65,6 +65,10 @@ class DebugPointCloudManager {
   std::string path_ = ".";
   std::map<uint32_t, LidarDeviceInfo> devices_info_;
   std::map<uint32_t, std::shared_ptr<DebugPointCloudHandler>> handlers_;
+  std::shared_ptr<detail::DiagnosticByteBudget> global_queue_budget_;
+  std::shared_ptr<detail::DiagnosticRateLimiter> global_rate_limiter_;
+  std::shared_ptr<detail::DiagnosticByteBudget> global_disk_budget_;
+  std::shared_ptr<detail::DiagnosticByteBudget> global_file_budget_;
 };
 
 } // namespace lidar

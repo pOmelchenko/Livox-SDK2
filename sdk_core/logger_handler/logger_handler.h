@@ -27,7 +27,10 @@
 
 #include <string>
 #include <algorithm>
+#include <atomic>
+#include <functional>
 #include <map>
+#include <memory>
 #include <queue>
 #include <mutex>
 #include <thread>
@@ -39,6 +42,7 @@
 #include "command_handler/command_impl.h"
 #include "comm/comm_port.h"
 #include "comm/define.h"
+#include "logger_handler/logger_resource_budget.h"
 
 namespace livox {
 namespace lidar {
@@ -49,23 +53,35 @@ class LoggerHandler {
     uint8_t flag {0};
     uint8_t file_index {0};
     uint32_t trans_index {0};
+    uint64_t disk_bytes {0};
     std::FILE* fp {nullptr};
     std::string file_name {""};
   };
 
   struct WriteBuffer {
-    uint8_t log_type;
+    uint8_t log_type {0};
     uint8_t flag {0};
     uint8_t file_index {0};
-    uint16_t data_length {0};        
+    uint16_t data_length {0};
     uint32_t trans_index {0};
-    std::shared_ptr<uint8_t> data_ptr  = std::make_shared<uint8_t>(0);
+    uint64_t queue_bytes {0};
+    bool file_reserved {false};
+    std::shared_ptr<uint8_t> data_ptr {nullptr};
   };
 
 public:
-  explicit LoggerHandler(std::string log_root_path, std::string serial_num) : 
+  explicit LoggerHandler(
+      std::string log_root_path, std::string serial_num, uint32_t handle,
+      std::shared_ptr<LoggerResourceBudget> resource_budget = nullptr,
+      std::function<void()> cleanup_callback = std::function<void()>()) :
     log_root_path_(log_root_path),
-    serial_num_(serial_num),
+    serial_num_(detail::SafeDiagnosticFileComponent(serial_num)),
+    handle_(handle),
+    resource_budget_(resource_budget),
+    cleanup_callback_(cleanup_callback),
+    local_queue_budget_(8ULL * 1024 * 1024),
+    local_rate_limiter_(16ULL * 1024 * 1024, 16ULL * 1024 * 1024),
+    accepting_(true),
     is_stop_write_(false),
     thread_ptr_(nullptr) {
   };
@@ -77,7 +93,10 @@ public:
   void Init();
   void Destory();
 
-  void StoreLogBag(DeviceLoggerFilePushRequest* req, uint8_t flag);
+  bool StoreLogBag(DeviceLoggerFilePushRequest* req, uint8_t flag);
+  bool TakeCleanupRequest() {
+    return cleanup_requested_.exchange(false);
+  }
   void CreateFile(const WriteBuffer& write_buff);
   void WriteFile(const WriteBuffer& write_buff);
   void StopFile(const WriteBuffer& write_buff);
@@ -85,11 +104,30 @@ public:
   void Write();
   void SaveToFile();
 private:
+  void DropQueuedData();
+  void FinalizeFile(uint8_t log_type);
+  bool WritePayload(const WriteBuffer& write_buff, std::FILE* file);
+  void ReleaseAdmission(const WriteBuffer& write_buff,
+                        bool release_disk);
+  bool ReserveDisk(uint8_t log_type, uint64_t bytes);
+  void ReleaseDisk(uint8_t log_type, uint64_t bytes);
+  bool ReserveFile(uint8_t log_type);
+  void ReleaseFile(uint8_t log_type);
+
   std::string log_root_path_;
   std::map <uint8_t, std::string> log_branch_path_;
   std::string serial_num_;
+  uint32_t handle_;
+  uint64_t file_sequence_ {0};
   std::map <uint8_t, CurrentFileInfo> current_files_;
-  
+
+  std::shared_ptr<LoggerResourceBudget> resource_budget_;
+  std::function<void()> cleanup_callback_;
+  detail::DiagnosticByteBudget local_queue_budget_;
+  detail::DiagnosticRateLimiter local_rate_limiter_;
+  std::atomic<bool> accepting_;
+  std::atomic<bool> cleanup_requested_ {false};
+
   std::mutex queue_mutex_;
   std::queue<WriteBuffer> queue_;
   std::atomic<bool> is_stop_write_;

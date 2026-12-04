@@ -14,6 +14,7 @@ int logger_command_count = 0;
 DeviceLoggerFilePushReponse last_logger_response = {};
 int logger_handler_init_count = 0;
 int logger_store_count = 0;
+bool logger_store_result = true;
 uint8_t last_logger_store_flag = 0;
 std::vector<uint8_t> last_logger_store_data;
 
@@ -26,8 +27,13 @@ void ResetLoggerCommandCapture() {
   last_logger_response = {};
   logger_handler_init_count = 0;
   logger_store_count = 0;
+  logger_store_result = true;
   last_logger_store_flag = 0;
   last_logger_store_data.clear();
+}
+
+void SetLoggerStoreResult(bool result) {
+  logger_store_result = result;
 }
 
 int LoggerCommandCount() {
@@ -95,11 +101,12 @@ void LoggerHandler::Init() {
 void LoggerHandler::Destory() {
 }
 
-void LoggerHandler::StoreLogBag(DeviceLoggerFilePushRequest* req,
+bool LoggerHandler::StoreLogBag(DeviceLoggerFilePushRequest* req,
                                 uint8_t flag) {
   ++logger_store_count;
   last_logger_store_flag = flag;
   last_logger_store_data.assign(req->data, req->data + req->data_length);
+  return logger_store_result;
 }
 
 }  // namespace lidar

@@ -82,6 +82,18 @@ device arrangement.
 - `lidar_log_cache_size_MB` limits the configured log cache size in megabytes.
 - `lidar_log_path` selects the storage directory.
 
+Device log admission accepts only the defined real-time and exception types.
+Per-device and process-wide queue and rate budgets apply before payloads are
+copied, while the configured cache is enforced with byte and file-count
+budgets. Cache cleanup reclaims completed files and does not unlink active
+files.
+
+Debug point-cloud recording uses bounded per-device and process-wide admission,
+a 4 GiB process-wide byte budget, and a process-wide file-count ceiling.
+Reaching a budget or a writer error stops the affected handler from accepting
+more data; disabling capture releases unwritten reservations, while bytes
+already written remain charged.
+
 Log data can be sensitive and can consume substantial storage. Use an explicit
 directory with suitable access controls and retention. Do not commit generated
 logs or local paths.

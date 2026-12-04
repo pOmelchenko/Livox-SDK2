@@ -9,7 +9,15 @@
 namespace livox {
 namespace lidar {
 
-DebugPointCloudManager::DebugPointCloudManager() {}
+DebugPointCloudManager::DebugPointCloudManager()
+    : global_queue_budget_(std::make_shared<detail::DiagnosticByteBudget>(
+          128ULL * 1024 * 1024)),
+      global_rate_limiter_(std::make_shared<detail::DiagnosticRateLimiter>(
+          256ULL * 1024 * 1024, 256ULL * 1024 * 1024)),
+      global_disk_budget_(std::make_shared<detail::DiagnosticByteBudget>(
+          4ULL * 1024 * 1024 * 1024)),
+      global_file_budget_(std::make_shared<detail::DiagnosticByteBudget>(
+          4096)) {}
 
 DebugPointCloudManager::~DebugPointCloudManager() {
   Destory();
@@ -40,13 +48,22 @@ void DebugPointCloudManager::Handler(uint32_t handle, uint16_t lidar_port, uint8
   if (it == handlers_.end() || !it->second) {
     auto dev_it = devices_info_.find(handle);
     if (dev_it != devices_info_.end()) {
-      handlers_[handle] = std::make_shared<DebugPointCloudHandler>(handle, dev_it->second.sn, dev_it->second.dev_type, path_);
-      handlers_[handle]->Enable(true);
+      handlers_[handle] = std::make_shared<DebugPointCloudHandler>(
+          handle, dev_it->second.sn, dev_it->second.dev_type, path_,
+          global_queue_budget_, global_rate_limiter_, global_disk_budget_,
+          global_file_budget_);
+      if (!handlers_[handle]->Enable(true)) {
+        handlers_.erase(handle);
+        return;
+      }
     } else {
       return;
     }
   }
-  handlers_[handle]->StoreData(buf, buf_size);
+  if (!handlers_[handle]->StoreData(buf, buf_size) &&
+      !handlers_[handle]->IsAccepting()) {
+    LOG_WARN("Debug point cloud admission stopped for lidar {}", handle);
+  }
 }
 
 bool DebugPointCloudManager::Enable(bool enable) {

@@ -49,6 +49,12 @@ constexpr bool kFOk = 0;
 
 namespace {
 
+#ifdef WIN32
+uint64_t CombineFileSize(DWORD high, DWORD low) {
+  return (static_cast<uint64_t>(high) << 32) | low;
+}
+#endif
+
 bool IsDirectory(const std::string& path) {
 #ifdef WIN32
   struct _stat status = {};
@@ -74,6 +80,25 @@ bool CreateDirectoryComponent(const std::string& path) {
 
 }  // namespace
 
+bool GetRegularFileSize(const std::string& path, uint64_t& size) {
+#ifdef WIN32
+  WIN32_FILE_ATTRIBUTE_DATA data = {};
+  if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data) ||
+      (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+                                FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+    return false;
+  }
+  size = CombineFileSize(data.nFileSizeHigh, data.nFileSizeLow);
+#else
+  struct stat status = {};
+  if (lstat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) {
+    return false;
+  }
+  size = static_cast<uint64_t>(status.st_size);
+#endif
+  return true;
+}
+
 #ifdef WIN32
 uint64_t GetDirTotalSize(const std::string& dir_name) {
   uint64_t total_size = 0;
@@ -96,7 +121,7 @@ uint64_t GetDirTotalSize(const std::string& dir_name) {
         total_size += GetDirTotalSize(dir_name +"\\"+ data.cFileName);
       } else {
         // otherwise get object size and add it to directory size
-        total_size += (__int64) (data.nFileSizeHigh * (MAXDWORD ) + data.nFileSizeLow);
+        total_size += CombineFileSize(data.nFileSizeHigh, data.nFileSizeLow);
       }
     }
   } while (FindNextFileA(sh, &data));
@@ -126,6 +151,10 @@ bool GetFileNames(const std::string& dir_name, std::multimap<std::string, std::s
       // directory, then search it recursievly
       GetFileNames(dir_name +"\\"+ data.cFileName, filenames);
     } else {
+      // Active logger files use a leading dot and must never be reclaimed.
+      if (data.cFileName[0] == '.') {
+        continue;
+      }
       // otherwise get file name and add it to std::map<std::string, std::string> &filenames
       if(!StoreFileName(data.cFileName, filenames)) {
         LOG_ERROR("StoreFileName {} failed", data.cFileName);

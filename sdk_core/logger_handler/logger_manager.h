@@ -86,11 +86,15 @@ private:
   bool InitLoggerSavePath(std::string log_root_path);
   void CreateDeviceDir(const uint32_t handle, const LidarDeviceInfo& device_info);
 
-  void OnLoggerCreate(const uint32_t handle, DeviceLoggerFilePushRequest* data);
-  void OnLoggerStopped(const uint32_t handle, DeviceLoggerFilePushRequest* data);
-  void OnLoggerTransfer(const uint32_t handle, DeviceLoggerFilePushRequest* data);
+  bool OnLoggerCreate(const uint32_t handle, DeviceLoggerFilePushRequest* data);
+  bool OnLoggerStopped(const uint32_t handle, DeviceLoggerFilePushRequest* data);
+  bool OnLoggerTransfer(const uint32_t handle, DeviceLoggerFilePushRequest* data);
 
   void CycleDelete();
+  bool TrimLogDirectory(uint8_t log_type, const std::string& path,
+                        uint64_t limit,
+                        std::multimap<std::string, std::string>* files);
+  void RequestCleanup(bool force = false);
 
   void StopAllLogger();
 private:
@@ -107,9 +111,12 @@ private:
   bool cond_;
   std::mutex mutex_;
   std::condition_variable cv_;
+  std::atomic<bool> cleanup_pending_ {false};
+  std::atomic<bool> cleanup_sticky_ {false};
 
   std::map<uint32_t, LidarDeviceInfo> devices_info_;
   std::map<uint32_t, std::shared_ptr<LoggerHandler>> handlers_;
+  std::shared_ptr<LoggerResourceBudget> resource_budget_;
 
   std::multimap<std::string, std::string> realtime_files_;
   std::multimap<std::string, std::string> exception_files_;
