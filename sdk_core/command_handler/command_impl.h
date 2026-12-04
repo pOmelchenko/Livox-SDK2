@@ -136,21 +136,35 @@ class CommandImpl {
 
   /*******Upgrade Module***********/    
   static livox_status LivoxLidarRequestReboot(uint32_t handle, LivoxLidarRebootCallback cb, void* client_data);
+  static livox_status LivoxLidarRequestReboot(
+      uint32_t handle, const std::shared_ptr<CommandCallback>& cb);
 
     /**
    * Upgrade related command
    */
   static livox_status LivoxLidarStartUpgrade(uint32_t handle,  uint8_t *data, uint16_t length,
       LivoxLidarStartUpgradeCallback cb, void* client_data);
+  static livox_status LivoxLidarStartUpgrade(
+      uint32_t handle, uint8_t* data, uint16_t length,
+      const std::shared_ptr<CommandCallback>& cb);
 
   static livox_status LivoxLidarXferFirmware(uint32_t handle, uint8_t *data, uint16_t length,
       LivoxLidarXferFirmwareCallback cb, void* client_data);
+  static livox_status LivoxLidarXferFirmware(
+      uint32_t handle, uint8_t* data, uint16_t length,
+      const std::shared_ptr<CommandCallback>& cb);
 
   static livox_status LivoxLidarCompleteXferFirmware(uint32_t handle, uint8_t *data,
       uint16_t length, LivoxLidarCompleteXferFirmwareCallback cb, void* client_data);
+  static livox_status LivoxLidarCompleteXferFirmware(
+      uint32_t handle, uint8_t* data, uint16_t length,
+      const std::shared_ptr<CommandCallback>& cb);
 
   static livox_status LivoxLidarGetUpgradeProgress(uint32_t handle, uint8_t *data,
       uint16_t length, LivoxLidarGetUpgradeProgressCallback cb, void* client_data);
+  static livox_status LivoxLidarGetUpgradeProgress(
+      uint32_t handle, uint8_t* data, uint16_t length,
+      const std::shared_ptr<CommandCallback>& cb);
 
 
   static livox_status LivoxLidarRequestFirmwareInfo(uint32_t handle,

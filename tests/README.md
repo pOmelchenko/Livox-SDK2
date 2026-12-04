@@ -15,11 +15,11 @@ ctest --test-dir build/sdk-regressions -C Release --show-only
 ctest --test-dir build/sdk-regressions -C Release --output-on-failure
 ```
 
-The common entrypoint adopts the focused command-lifecycle, command-dispatch,
-command-channel, configuration, view-mode, data-handler, discovery-response,
-GPRMC-validation, logger-path, logger-payload, SDK-protocol, state-info, and
-FastCRC regressions. Their standalone entrypoints remain available for focused
-platform work.
+The common entrypoint adopts the focused callback-lifecycle, upgrade-lifecycle,
+command-lifecycle, command-dispatch, command-channel, configuration, view-mode,
+data-handler, discovery-response, GPRMC-validation, logger-path,
+logger-payload, SDK-protocol, state-info, and FastCRC regressions. Their
+standalone entrypoints remain available for focused platform work.
 
 ## Callback lifecycle regressions
 
@@ -38,6 +38,20 @@ ASan/UBSan or `-DCALLBACK_LIFECYCLE_ENABLE_TSAN=ON` for ThreadSanitizer; use
 separate build directories. The packed-C++ configuration alignment limitation
 is excluded only in ASan/UBSan builds, as in `view_mode/`. These host checks do
 not qualify physical-device shutdown, firmware logging, or consumer adoption.
+
+## Upgrade lifecycle regressions
+
+`upgrade_lifecycle/` compiles the production upgrader and firmware parser with
+command submission replaced by a deterministic callback queue. It drives the
+complete upgrade acknowledgement sequence, holds the terminal progress
+observer, and checks that completion remains unpublished until that observer
+returns. It then destroys the upgrader while retaining a terminal callback and
+checks that late delivery is detached from the released object. No network or
+device is contacted.
+
+For GCC or Clang, configure this focused entrypoint with
+`-DUPGRADE_LIFECYCLE_ENABLE_SANITIZERS=ON` to enable ASan/UBSan. The check does
+not qualify physical-device timing or firmware compatibility.
 
 ## Command dispatch regressions
 

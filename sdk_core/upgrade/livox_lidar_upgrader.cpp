@@ -30,6 +30,53 @@
 namespace livox {
 namespace lidar {
 
+struct LivoxLidarUpgrader::CallbackContext {
+  explicit CallbackContext(LivoxLidarUpgrader* upgrader)
+      : upgrader(upgrader), active_callbacks(0), stopping(false) {}
+
+  std::mutex mutex;
+  std::condition_variable callbacks_drained;
+  LivoxLidarUpgrader* upgrader;
+  std::size_t active_callbacks;
+  bool stopping;
+};
+
+class LivoxLidarUpgrader::CallbackOperationGuard {
+ public:
+  explicit CallbackOperationGuard(void* client_data)
+      : context_(static_cast<CallbackContext*>(client_data)),
+        upgrader_(nullptr) {
+    if (!context_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(context_->mutex);
+    if (context_->stopping || !context_->upgrader) {
+      return;
+    }
+    ++context_->active_callbacks;
+    upgrader_ = context_->upgrader;
+  }
+
+  ~CallbackOperationGuard() {
+    if (!upgrader_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(context_->mutex);
+    --context_->active_callbacks;
+    if (context_->active_callbacks == 0) {
+      context_->callbacks_drained.notify_all();
+    }
+  }
+
+  LivoxLidarUpgrader* GetUpgrader() const {
+    return upgrader_;
+  }
+
+ private:
+  CallbackContext* context_;
+  LivoxLidarUpgrader* upgrader_;
+};
+
 typedef int32_t (LivoxLidarUpgrader::*FnFsmEvent)();
 
 typedef struct {
@@ -56,25 +103,23 @@ const FsmEventTable upgrade_event_table[] = {
 
 LivoxLidarUpgrader::LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle)
     : firmware_(firmware), read_offset_(0), read_length_(1024), handle_(handle), fsm_state_(0),
-      upgrade_error_(0), progress_(0), try_count_(0) {}
+      upgrade_error_(0), progress_(0), try_count_(0),
+      completion_state_(kUpgradeNotStarted),
+      callback_context_(new CallbackContext(this)) {}
 
 LivoxLidarUpgrader::~LivoxLidarUpgrader() {
-  while (true) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    if (IsUpgradeError()) {
-      printf("LivoxLidar lidar[%u] upgrade error, try again please!\r\n", handle_);
-      break;
-    }
-
-    if (IsUpgradeComplete()) {
-      printf("LivoxLidar lidar[%u] upgrade successfully.\r\n", handle_);
-      break;
-    }
-  }
+  WaitForUpgradeCompletion();
+  StopCallbacks();
 
   if (upgrade_thread_ && upgrade_thread_->joinable()) {
     upgrade_thread_->join();
     upgrade_thread_ = nullptr;
+  }
+
+  if (IsUpgradeError()) {
+    printf("LivoxLidar lidar[%u] upgrade error, try again please!\r\n", handle_);
+  } else if (IsUpgradeComplete()) {
+    printf("LivoxLidar lidar[%u] upgrade successfully.\r\n", handle_);
   }
 }
 
@@ -85,6 +130,10 @@ void LivoxLidarUpgrader::AddUpgradeProgressObserver(UpgradeProgressCallback obse
 }
 
 bool LivoxLidarUpgrader::StartUpgradeLivoxLidar() {
+  {
+    std::lock_guard<std::mutex> lock(completion_mutex_);
+    completion_state_ = kUpgradeRunning;
+  }
   upgrade_thread_ = std::make_shared<std::thread>([this](){
       this->FsmEventHandler(kLivoxLidarEventRequestUpgrade, 10);
   });
@@ -114,6 +163,8 @@ void LivoxLidarUpgrader::FsmEventHandler(LivoxLidarFsmEvent event, uint8_t progr
       LivoxLidarUpgradeState upgrade_state = {event, progress};
       observer_(handle_, upgrade_state);
   }
+
+  PublishTerminalState(fsm_state_);
 }
 
 livox_status LivoxLidarUpgrader::StartUpgrade() {
@@ -135,9 +186,17 @@ livox_status LivoxLidarUpgrader::StartUpgrade() {
     request_v3->firmware_buildtime = firmware_.header_.modify_time;
     memcpy(request_v3->hw_whitelist, firmware_.header_.hw_whitelist, sizeof(request_v3->hw_whitelist));
 
-    return CommandImpl::LivoxLidarStartUpgrade(handle_, request_buf, sizeof(LivoxLidarStartUpgradeRequestV3), StartUpgradeResponseHandler, this);
+    return CommandImpl::LivoxLidarStartUpgrade(
+        handle_, request_buf, sizeof(LivoxLidarStartUpgradeRequestV3),
+        MakeCommandCallback<LivoxLidarStartUpgradeResponse>(
+            StartUpgradeResponseHandler, callback_context_.get(),
+            callback_context_));
   } else {
-    return CommandImpl::LivoxLidarStartUpgrade(handle_, request_buf, sizeof(LivoxLidarStartUpgradeRequest), StartUpgradeResponseHandler, this);  
+    return CommandImpl::LivoxLidarStartUpgrade(
+        handle_, request_buf, sizeof(LivoxLidarStartUpgradeRequest),
+        MakeCommandCallback<LivoxLidarStartUpgradeResponse>(
+            StartUpgradeResponseHandler, callback_context_.get(),
+            callback_context_));
   }
 }
 
@@ -168,7 +227,9 @@ livox_status LivoxLidarUpgrader::XferFirmware() {
 
   return CommandImpl::LivoxLidarXferFirmware(handle_, (uint8_t *)request,
       sizeof(LivoxLidarXferFirmwareResquest) + read_length - sizeof(request->data),
-      XferFirmwareResponseHandler, this);
+      MakeCommandCallback<LivoxLidarXferFirmwareResponse>(
+          XferFirmwareResponseHandler, callback_context_.get(),
+          callback_context_));
 }
 
 livox_status LivoxLidarUpgrader::CompleteXferFirmware() {
@@ -182,15 +243,73 @@ livox_status LivoxLidarUpgrader::CompleteXferFirmware() {
   return CommandImpl::LivoxLidarCompleteXferFirmware(handle_, (uint8_t *)request,
       sizeof(LivoxLidarCompleteXferFirmwareResquest) +
       request->checksum_length - sizeof(request->checksum),
-      CompleteXferFirmwareResponseHandler, this);
+      MakeCommandCallback<LivoxLidarCompleteXferFirmwareResponse>(
+          CompleteXferFirmwareResponseHandler, callback_context_.get(),
+          callback_context_));
 }
 
 livox_status LivoxLidarUpgrader::GetUpgradeProgress() {
-  return CommandImpl::LivoxLidarGetUpgradeProgress(handle_, nullptr, 0, GetProgressResponseHandler, this);
+  return CommandImpl::LivoxLidarGetUpgradeProgress(
+      handle_, nullptr, 0,
+      MakeCommandCallback<LivoxLidarGetUpgradeProgressResponse>(
+          GetProgressResponseHandler, callback_context_.get(),
+          callback_context_));
 }
 
 livox_status LivoxLidarUpgrader::UpgradeComplete() {
-  return CommandImpl::LivoxLidarRequestReboot(handle_, UpgradeCompleteResponseHandler, this);
+  return CommandImpl::LivoxLidarRequestReboot(
+      handle_, MakeCommandCallback<LivoxLidarRebootResponse>(
+                   UpgradeCompleteResponseHandler, callback_context_.get(),
+                   callback_context_));
+}
+
+bool LivoxLidarUpgrader::IsUpgradeComplete() {
+  std::lock_guard<std::mutex> lock(completion_mutex_);
+  return completion_state_ == kUpgradeNotStarted ||
+      completion_state_ == kUpgradeSucceeded;
+}
+
+bool LivoxLidarUpgrader::IsUpgradeError() {
+  std::lock_guard<std::mutex> lock(completion_mutex_);
+  return completion_state_ == kUpgradeFailed;
+}
+
+void LivoxLidarUpgrader::WaitForUpgradeCompletion() {
+  std::unique_lock<std::mutex> lock(completion_mutex_);
+  completion_cv_.wait(lock, [this]() {
+    return completion_state_ != kUpgradeRunning;
+  });
+}
+
+void LivoxLidarUpgrader::PublishTerminalState(uint32_t fsm_state) {
+  CompletionState terminal_state;
+  if (fsm_state == kLivoxLidarUpgradeIdle) {
+    terminal_state = kUpgradeSucceeded;
+  } else if (fsm_state == kLivoxLidarUpgradeTimeout ||
+             fsm_state == kLivoxLidarUpgradeErr) {
+    terminal_state = kUpgradeFailed;
+  } else {
+    return;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(completion_mutex_);
+    if (completion_state_ != kUpgradeRunning) {
+      return;
+    }
+    completion_state_ = terminal_state;
+  }
+  completion_cv_.notify_all();
+}
+
+void LivoxLidarUpgrader::StopCallbacks() {
+  std::shared_ptr<CallbackContext> context = callback_context_;
+  std::unique_lock<std::mutex> lock(context->mutex);
+  context->stopping = true;
+  context->upgrader = nullptr;
+  context->callbacks_drained.wait(lock, [context]() {
+    return context->active_callbacks == 0;
+  });
 }
 
 int32_t LivoxLidarUpgrader::LivoxLidarFsmStateChange(LivoxLidarFsmEvent event) {
@@ -205,7 +324,11 @@ int32_t LivoxLidarUpgrader::LivoxLidarFsmStateChange(LivoxLidarFsmEvent event) {
  */
 void LivoxLidarUpgrader::StartUpgradeResponseHandler(livox_status status, uint32_t handle,
     LivoxLidarStartUpgradeResponse* response, void* client_data) {
-  LivoxLidarUpgrader* upgrade = static_cast<LivoxLidarUpgrader *>(client_data);
+  CallbackOperationGuard callback_operation(client_data);
+  LivoxLidarUpgrader* upgrade = callback_operation.GetUpgrader();
+  if (!upgrade) {
+    return;
+  }
 
   if (status == kLivoxLidarStatusSuccess) {
     upgrade->try_count_ = 0;
@@ -241,7 +364,11 @@ void LivoxLidarUpgrader::StartUpgradeResponseHandler(livox_status status, uint32
 
 void LivoxLidarUpgrader::XferFirmwareResponseHandler(livox_status status, uint32_t handle,
       LivoxLidarXferFirmwareResponse* response, void* client_data) {
-  LivoxLidarUpgrader* upgrade = static_cast<LivoxLidarUpgrader *>(client_data);
+  CallbackOperationGuard callback_operation(client_data);
+  LivoxLidarUpgrader* upgrade = callback_operation.GetUpgrader();
+  if (!upgrade) {
+    return;
+  }
 
   if (status == kLivoxLidarStatusSuccess) {
     upgrade->try_count_ = 0;
@@ -272,7 +399,11 @@ void LivoxLidarUpgrader::XferFirmwareResponseHandler(livox_status status, uint32
 
 void LivoxLidarUpgrader::CompleteXferFirmwareResponseHandler(livox_status status, uint32_t handle,
       LivoxLidarCompleteXferFirmwareResponse* response, void* client_data) {
-  LivoxLidarUpgrader* upgrade = static_cast<LivoxLidarUpgrader *>(client_data);
+  CallbackOperationGuard callback_operation(client_data);
+  LivoxLidarUpgrader* upgrade = callback_operation.GetUpgrader();
+  if (!upgrade) {
+    return;
+  }
 
   if (status == kLivoxLidarStatusSuccess) {
     upgrade->try_count_ = 0;
@@ -298,7 +429,11 @@ void LivoxLidarUpgrader::CompleteXferFirmwareResponseHandler(livox_status status
 
 void LivoxLidarUpgrader::GetProgressResponseHandler(livox_status status, uint32_t handle,
       LivoxLidarGetUpgradeProgressResponse* response, void* client_data) {
-  LivoxLidarUpgrader* upgrade = static_cast<LivoxLidarUpgrader *>(client_data);
+  CallbackOperationGuard callback_operation(client_data);
+  LivoxLidarUpgrader* upgrade = callback_operation.GetUpgrader();
+  if (!upgrade) {
+    return;
+  }
   if (status == kLivoxLidarStatusSuccess) {
     upgrade->try_count_ = 0;
     if (response->ret_code) {
@@ -328,7 +463,11 @@ void LivoxLidarUpgrader::GetProgressResponseHandler(livox_status status, uint32_
 
 void LivoxLidarUpgrader::UpgradeCompleteResponseHandler(livox_status status, uint32_t handle,
       LivoxLidarRebootResponse* response, void* client_data) {
-  LivoxLidarUpgrader* upgrade = static_cast<LivoxLidarUpgrader *>(client_data);
+  CallbackOperationGuard callback_operation(client_data);
+  LivoxLidarUpgrader* upgrade = callback_operation.GetUpgrader();
+  if (!upgrade) {
+    return;
+  }
 
   if (status == kLivoxLidarStatusSuccess) {
     upgrade->try_count_ = 0;

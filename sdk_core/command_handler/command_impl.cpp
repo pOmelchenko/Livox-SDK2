@@ -985,38 +985,72 @@ livox_status CommandImpl::SetLivoxLidarWorkModeAfterBoot(uint32_t handle, LivoxL
 // Upgrade
 livox_status CommandImpl::LivoxLidarStartUpgrade(uint32_t handle, uint8_t *data, uint16_t length,
     LivoxLidarStartUpgradeCallback cb, void* client_data) {
+  return LivoxLidarStartUpgrade(
+      handle, data, length,
+      MakeCommandCallback<LivoxLidarStartUpgradeResponse>(cb, client_data));
+}
+
+livox_status CommandImpl::LivoxLidarStartUpgrade(
+    uint32_t handle, uint8_t* data, uint16_t length,
+    const std::shared_ptr<CommandCallback>& cb) {
   return GeneralCommandHandler::GetInstance().SendCommand(handle, 
                     kCommandIDGeneralRequestUpgrade,
                     data, 
                     length,
-                    MakeCommandCallback<LivoxLidarStartUpgradeResponse>(cb, client_data));
+                    cb);
 }
 
 livox_status CommandImpl::LivoxLidarXferFirmware(uint32_t handle, uint8_t *data, uint16_t length,
     LivoxLidarXferFirmwareCallback cb, void* client_data) {
+  return LivoxLidarXferFirmware(
+      handle, data, length,
+      MakeCommandCallback<LivoxLidarXferFirmwareResponse>(cb, client_data));
+}
+
+livox_status CommandImpl::LivoxLidarXferFirmware(
+    uint32_t handle, uint8_t* data, uint16_t length,
+    const std::shared_ptr<CommandCallback>& cb) {
   return GeneralCommandHandler::GetInstance().SendCommand(handle, 
                     kCommandIDGeneralXferFirmware,
                     data, 
                     length,
-                    MakeCommandCallback<LivoxLidarXferFirmwareResponse>(cb, client_data));
+                    cb);
 }
 
 livox_status CommandImpl::LivoxLidarCompleteXferFirmware(uint32_t handle, uint8_t *data, uint16_t length,
     LivoxLidarCompleteXferFirmwareCallback cb, void* client_data) {
+  return LivoxLidarCompleteXferFirmware(
+      handle, data, length,
+      MakeCommandCallback<LivoxLidarCompleteXferFirmwareResponse>(cb,
+                                                                  client_data));
+}
+
+livox_status CommandImpl::LivoxLidarCompleteXferFirmware(
+    uint32_t handle, uint8_t* data, uint16_t length,
+    const std::shared_ptr<CommandCallback>& cb) {
   return GeneralCommandHandler::GetInstance().SendCommand(handle,
                     kCommandIDGeneralCompleteXferFirmware,
                     data, 
                     length,
-                    MakeCommandCallback<LivoxLidarCompleteXferFirmwareResponse>(cb, client_data));
+                    cb);
 }
 
 livox_status CommandImpl::LivoxLidarGetUpgradeProgress(uint32_t handle, uint8_t *data,
     uint16_t length, LivoxLidarGetUpgradeProgressCallback cb, void* client_data) {
+  return LivoxLidarGetUpgradeProgress(
+      handle, data, length,
+      MakeCommandCallback<LivoxLidarGetUpgradeProgressResponse>(cb,
+                                                                 client_data));
+}
+
+livox_status CommandImpl::LivoxLidarGetUpgradeProgress(
+    uint32_t handle, uint8_t* data, uint16_t length,
+    const std::shared_ptr<CommandCallback>& cb) {
   return GeneralCommandHandler::GetInstance().SendCommand(handle,
                     kCommandIDGeneralRequestUpgradeProgress,
                     data, 
                     length,
-                    MakeCommandCallback<LivoxLidarGetUpgradeProgressResponse>(cb, client_data));
+                    cb);
 }
 
 livox_status CommandImpl::LivoxLidarRequestFirmwareInfo(uint32_t handle,
@@ -1030,12 +1064,17 @@ livox_status CommandImpl::LivoxLidarRequestFirmwareInfo(uint32_t handle,
 
 livox_status CommandImpl::LivoxLidarRequestReboot(uint32_t handle, LivoxLidarRebootCallback cb,
     void* client_data) {
+  return LivoxLidarRequestReboot(
+      handle, MakeCommandCallback<LivoxLidarRebootResponse>(cb, client_data));
+}
+
+livox_status CommandImpl::LivoxLidarRequestReboot(
+    uint32_t handle, const std::shared_ptr<CommandCallback>& cb) {
   LivoxLidarRebootRequest reboot_request;
   reboot_request.timeout = 100;
   return GeneralCommandHandler::GetInstance().SendCommand(handle,
       kCommandIDLidarRebootDevice, (uint8_t *)&reboot_request,
-      sizeof(reboot_request), MakeCommandCallback<LivoxLidarRebootResponse>(cb,
-      client_data));
+      sizeof(reboot_request), cb);
 }
 
 livox_status CommandImpl::SendSingleControlCommand(uint32_t handle, 
