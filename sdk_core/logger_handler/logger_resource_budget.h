@@ -85,7 +85,7 @@ class LoggerResourceBudget {
       if (global_usage && bytes <= type_limit) {
         uint64_t& headroom = log_type == 0 ? realtime_headroom_
                                           : exception_headroom_;
-        headroom = std::max(headroom, bytes);
+        headroom = (std::max)(headroom, bytes);
       }
       return false;
     }

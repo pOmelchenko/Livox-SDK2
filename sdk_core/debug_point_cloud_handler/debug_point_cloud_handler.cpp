@@ -270,7 +270,7 @@ void DebugPointCloudHandler::WriteData() {
           file_header.dev_type  = {dev_type_};
           file_header.data_type = {0x01};
           memcpy(file_header.sn, sn_.c_str(),
-                 std::min(sizeof(file_header.sn), sn_.size()));
+                 (std::min)(sizeof(file_header.sn), sn_.size()));
           file_header.crc16 = crc_16.ccitt(
               reinterpret_cast<const uint8_t*>(&file_header),
               offsetof(LivoxLidarDebugPointCloudFileHeader, crc16));

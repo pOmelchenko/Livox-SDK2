@@ -101,7 +101,7 @@ class DiagnosticRateLimiter {
   void Refund(uint64_t bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     Refill();
-    available_bytes_ = std::min(
+    available_bytes_ = (std::min)(
         static_cast<double>(burst_bytes_),
         available_bytes_ + static_cast<double>(bytes));
   }
@@ -110,7 +110,7 @@ class DiagnosticRateLimiter {
   void Refill() {
     const auto now = std::chrono::steady_clock::now();
     const std::chrono::duration<double> elapsed = now - last_refill_;
-    available_bytes_ = std::min(
+    available_bytes_ = (std::min)(
         static_cast<double>(burst_bytes_),
         available_bytes_ + elapsed.count() *
             static_cast<double>(bytes_per_second_));
