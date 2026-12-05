@@ -62,7 +62,12 @@ DebugPointCloudHandler::DebugPointCloudHandler(
 }
 
 DebugPointCloudHandler::~DebugPointCloudHandler() {
-  enable_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (!terminal_.load()) {
+      enable_.store(false);
+    }
+  }
   cv_.notify_all();
   if (thread_ptr_) {
     thread_ptr_->join();
@@ -142,31 +147,31 @@ bool DebugPointCloudHandler::StoreData(uint8_t* buf, uint32_t buf_size) {
   const uint64_t disk_bytes = header_bytes + buf_size;
   if (reserved_file_size_ > max_file_size_ ||
       disk_bytes > max_file_size_ - reserved_file_size_) {
+    StopAdmission();
     lock.unlock();
     ReleaseQueuedMemory(queue_bytes);
     local_rate_limiter_.Refund(queue_bytes);
     global_rate_limiter_->Refund(queue_bytes);
-    StopAdmission();
     return false;
   }
   const bool reserve_file = header_bytes != 0;
   if (reserve_file && !global_file_budget_->Reserve(1)) {
+    StopAdmission();
     lock.unlock();
     ReleaseQueuedMemory(queue_bytes);
     local_rate_limiter_.Refund(queue_bytes);
     global_rate_limiter_->Refund(queue_bytes);
-    StopAdmission();
     return false;
   }
   if (!global_disk_budget_->Reserve(disk_bytes)) {
     if (reserve_file) {
       global_file_budget_->Release(1);
     }
+    StopAdmission();
     lock.unlock();
     ReleaseQueuedMemory(queue_bytes);
     local_rate_limiter_.Refund(queue_bytes);
     global_rate_limiter_->Refund(queue_bytes);
-    StopAdmission();
     return false;
   }
 
@@ -213,9 +218,7 @@ void DebugPointCloudHandler::DropQueuedData() {
 
 void DebugPointCloudHandler::StopAdmission() {
   terminal_.store(true);
-  enable_.store(false);
-  DropQueuedData();
-  cv_.notify_all();
+  cv_.notify_one();
 }
 
 bool DebugPointCloudHandler::WriteAndSync(const void* data, std::size_t size) {
@@ -240,8 +243,13 @@ void DebugPointCloudHandler::WriteData() {
     {
       std::unique_lock<std::mutex> lock(data_mutex_);
       cv_.wait_for(lock, std::chrono::milliseconds(100),
-                   [this] { return !data_queue_.empty() || !enable_.load(); });
-      if (!enable_.load()) break;
+                   [this] {
+                     return !data_queue_.empty() || !enable_.load() ||
+                            terminal_.load();
+                   });
+      if (!enable_.load() || (terminal_.load() && data_queue_.empty())) {
+        break;
+      }
       local_queue.swap(data_queue_);
     }
 
@@ -287,12 +295,17 @@ void DebugPointCloudHandler::WriteData() {
       ReleaseQueuedMemory(queue_bytes);
       local_queue.pop();
       if (!write_success) {
+        {
+          std::lock_guard<std::mutex> lock(data_mutex_);
+          enable_.store(false);
+          StopAdmission();
+        }
         while (!local_queue.empty()) {
           ReleaseQueuedMemory(QueueBytes(
               static_cast<uint32_t>(local_queue.front().size())));
           local_queue.pop();
         }
-        StopAdmission();
+        DropQueuedData();
         break;
       }
     }
