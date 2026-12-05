@@ -45,16 +45,23 @@ available. Subscription errors fail channel creation instead of silently
 leaving an unusable receiver. Network and firewall settings must permit the
 group on the selected interface.
 
-On macOS, a socket created with an explicit local IPv4 address is also scoped
-to that address's interface using `IP_BOUND_IF`. This applies to discovery,
-control, and data sockets, including multicast membership on that host address.
-If the address cannot be resolved to an interface or scoping fails, creation
-fails and closes the socket instead of allowing another interface to be used.
-Empty and wildcard addresses, and the SDK's limited-broadcast receive sockets,
-remain unscoped. The selection happens at socket creation; automatic recovery
-after an interface/address change is outside this behavior. See the
+On native Linux and macOS, the SDK scopes sockets created with an explicit
+local IPv4 address to the interface that owns that address. Linux uses
+`SO_BINDTODEVICE` and macOS uses `IP_BOUND_IF`. Set `host_ip` to the local
+Ethernet address when that interface is wired to the LiDAR. This selects the
+interface for discovery, control, and data sockets created with that address,
+including multicast receivers. The operating system still manages routes for
+other traffic, including management over Wi-Fi.
+
+Socket creation fails if the address has no local interface or the kernel
+rejects scoping. On Linux, older kernels or sandboxes that restrict
+`SO_BINDTODEVICE` can therefore reject an explicit address. Empty and wildcard
+addresses and the SDK's limited-broadcast receive sockets remain unscoped.
+Interface selection runs at socket creation. Reinitialize the SDK after changing
+the selected address or interface. Android continues to use the network selected
+by the application or operating system. See the
 [macOS network interface procedure](macos-network-interface.md) for the
-affected Wi-Fi/Ethernet setup and verification limits.
+Wi-Fi/Ethernet setup and verification limits on macOS.
 
 ## SDK role
 
