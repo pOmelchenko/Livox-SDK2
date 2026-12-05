@@ -264,19 +264,37 @@ void CheckCleanupHeadroom(const fs::path& base) {
 
   LoggerResourceBudget budget(10000u, 10000u, cached_size, 9999u, 1u, 1u);
   Expect("usage below the limit does not cause unprompted byte cleanup",
-         !budget.NeedsDiskCleanup(0u));
+         !budget.NeedsCleanup(0u));
   Expect("reservation with insufficient headroom is rejected",
          !budget.ReserveDisk(7u, 0u, 2u));
   Expect("rejected reservation requests cleanup below the limit",
-         budget.NeedsDiskCleanup(0u));
+         budget.NeedsCleanup(0u));
   Expect("cleanup demand is scoped to the selected log type",
-         !budget.NeedsDiskCleanup(1u));
+         !budget.NeedsCleanup(1u));
 
   Expect("remove inherited regular log", fs::remove(cached_log));
   budget.ReleaseCompletedFile(0u, cached_log.filename().string(), cached_size);
-  Expect("cleanup clears satisfied demand", !budget.NeedsDiskCleanup(0u));
+  Expect("cleanup clears satisfied demand", !budget.NeedsCleanup(0u));
   Expect("inherited log cleanup refunds all charged bytes",
          budget.ReserveDisk(7u, 0u, 10000u));
+}
+
+void CheckFileCountCleanup() {
+  LoggerResourceBudget budget(8192u, 8192u, 1u, 0u, 1u, 0u);
+  Expect("one completed file leaves room in a two-file quota",
+         !budget.NeedsCleanup(0u));
+  Expect("reserve the second slot for an active file",
+         budget.ReserveFile(7u, 0u));
+  Expect("active and completed files fill the same quota",
+         !budget.ReserveFile(7u, 0u) && budget.NeedsCleanup(0u));
+  Expect("file-count pressure is scoped to the selected log type",
+         !budget.NeedsCleanup(1u));
+
+  budget.ReleaseCompletedFile(0u, "previous-run.log", 1u);
+  Expect("retiring a completed file frees one slot",
+         !budget.NeedsCleanup(0u) && budget.ReserveFile(7u, 0u));
+  Expect("the active reservation still counts after cleanup",
+         !budget.ReserveFile(7u, 0u));
 }
 
 }  // namespace
@@ -299,6 +317,7 @@ int main() {
   Expect("logger manager init", manager.Init(config));
   CheckResourceBudgets();
   CheckCleanupHeadroom(base);
+  CheckFileCountCleanup();
 
   livox::lidar::DetectionData detection = {};
   detection.dev_type = 1u;

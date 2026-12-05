@@ -94,12 +94,16 @@ class LoggerResourceBudget {
     return true;
   }
 
-  bool NeedsDiskCleanup(uint8_t log_type) {
+  bool NeedsCleanup(uint8_t log_type) {
     std::lock_guard<std::mutex> lock(disk_mutex_);
     const uint64_t* usage = GlobalUsage(log_type);
     const uint64_t limit = DiskLimit(log_type);
-    if (!usage || limit == 0) {
+    const uint64_t* files = GlobalFiles(log_type);
+    if (!usage || !files) {
       return false;
+    }
+    if (limit == 0) {
+      return *usage != 0 || *files != 0;
     }
     uint64_t& headroom = log_type == 0 ? realtime_headroom_
                                       : exception_headroom_;
@@ -107,7 +111,7 @@ class LoggerResourceBudget {
       return true;
     }
     headroom = 0;
-    return false;
+    return *files >= FileLimit(limit);
   }
 
   void ReleaseDisk(uint32_t owner, uint8_t log_type, uint64_t bytes) {

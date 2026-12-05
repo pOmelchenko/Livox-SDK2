@@ -92,7 +92,6 @@ private:
 
   void CycleDelete();
   bool TrimLogDirectory(uint8_t log_type, const std::string& path,
-                        uint64_t limit,
                         std::multimap<std::string, std::string>* files);
   void RequestCleanup(bool force = false);
 

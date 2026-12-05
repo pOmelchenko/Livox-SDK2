@@ -61,17 +61,6 @@ uint64_t GetCompletedLogFileCount(const std::string& path) {
   return GetFileNames(path, files) ? files.size() : 0;
 }
 
-uint64_t GetLogFileLimit(uint64_t byte_limit) {
-  return byte_limit == 0
-      ? 0
-      : std::min<uint64_t>(
-            65536, std::max<uint64_t>(1, byte_limit / 4096));
-}
-
-bool QuotaReached(uint64_t usage, uint64_t limit) {
-  return limit == 0 ? usage != 0 : usage >= limit;
-}
-
 LoggerManager::LoggerManager()
     : log_enable_(false),
       log_cycle_delete_enable_(false),
@@ -149,12 +138,7 @@ bool LoggerManager::Init(std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_p
 
   log_cycle_delete_enable_.store(true);
   cycle_delete_thread_ = std::make_shared<std::thread>(&LoggerManager::CycleDelete, this);
-  if (QuotaReached(realtime_usage, max_realtimelog_cache_size_) ||
-      QuotaReached(exception_usage, max_exceptionlog_cache_size_) ||
-      QuotaReached(realtime_files,
-                   GetLogFileLimit(max_realtimelog_cache_size_)) ||
-      QuotaReached(exception_files,
-                   GetLogFileLimit(max_exceptionlog_cache_size_))) {
+  if (resource_budget_->NeedsCleanup(0) || resource_budget_->NeedsCleanup(1)) {
     RequestCleanup(true);
   }
 
@@ -364,29 +348,24 @@ void LoggerManager::RequestCleanup(bool force) {
 }
 
 bool LoggerManager::TrimLogDirectory(
-    uint8_t log_type, const std::string& path, uint64_t limit,
+    uint8_t log_type, const std::string& path,
     std::multimap<std::string, std::string>* files) {
-  if (!files || !IsDirectoryExits(path)) {
+  if (!resource_budget_ || !files || !IsDirectoryExits(path)) {
     return false;
   }
   if (!GetFileNames(path, *files)) {
     LOG_ERROR("Can not get filenames in this directory: {}", path);
     return false;
   }
-  const uint64_t file_limit = GetLogFileLimit(limit);
   bool removed_file = false;
-  while (((resource_budget_ && resource_budget_->NeedsDiskCleanup(log_type)) ||
-          files->size() >= file_limit) &&
-         !files->empty()) {
+  while (resource_budget_->NeedsCleanup(log_type) && !files->empty()) {
     const std::string file_path = path + "/" + files->begin()->second;
     uint64_t file_size = 0;
     if (GetRegularFileSize(file_path, file_size) &&
         remove(file_path.c_str()) == 0) {
       removed_file = true;
-      if (resource_budget_) {
-        resource_budget_->ReleaseCompletedFile(
-            log_type, files->begin()->second, file_size);
-      }
+      resource_budget_->ReleaseCompletedFile(
+          log_type, files->begin()->second, file_size);
     } else {
       LOG_WARN("Failed to remove logger file: {}", file_path);
     }
@@ -405,10 +384,10 @@ void LoggerManager::CycleDelete() {
     cv_.wait_for(lock, std::chrono::seconds(600), [&]{ return cond_; });
 
     const bool removed_realtime = TrimLogDirectory(
-        0, realtime_log_save_path_, max_realtimelog_cache_size_,
+        0, realtime_log_save_path_,
         &realtime_files_);
     const bool removed_exception = TrimLogDirectory(
-        1, exception_log_save_path_, max_exceptionlog_cache_size_,
+        1, exception_log_save_path_,
         &exception_files_);
     if (removed_realtime || removed_exception || !cleanup_sticky_.load()) {
       cleanup_sticky_.store(false);
