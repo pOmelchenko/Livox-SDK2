@@ -264,8 +264,8 @@ bool GeneralCommandHandler::TakeCommandAck(uint32_t handle, const CommPacket& pa
   }
   // Validate before consuming the callback: an incomplete response must not
   // hide a later valid ACK or expose a truncated typed response to the caller.
-  if (request.packet.cmd_id == kCommandIDLidarWorkModeControl &&
-      (packet.data == nullptr || packet.data_len < sizeof(LivoxLidarAsyncControlResponse))) {
+  if (request.cb &&
+      !request.cb->IsResponseValid(packet.data, packet.data_len)) {
     return false;
   }
   command = request;
@@ -516,11 +516,11 @@ void GeneralCommandHandler::QueryFwTypeCallback(livox_status status, uint32_t ha
     return;
   }
 
-  // if (response->param_num != 1) {
-  //   LOG_ERROR("Query livox lidar Fw type failed, the key_num:{}", response->param_num);
-  //   self->RetryQueryFwType(handle);
-  //   return;
-  // }
+  if (response->param_num == 0) {
+    LOG_ERROR("Query livox lidar Fw type failed, the key_num:{}", response->param_num);
+    self->RetryQueryFwType(handle);
+    return;
+  }
 
   uint16_t off = 0;  
   LivoxLidarKeyValueParam* kv = (LivoxLidarKeyValueParam*)&response->data[off];

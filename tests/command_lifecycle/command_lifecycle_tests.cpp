@@ -217,6 +217,10 @@ class RecordingCommandCallback : public CommandCallback {
     ++capture_->destructions;
   }
 
+  bool IsResponseValid(const void* data, std::uint32_t data_len) const override {
+    return data != nullptr && data_len >= sizeof(std::uint8_t);
+  }
+
   void operator()(livox_status status, std::uint32_t handle,
                   void* data) override {
     ++capture_->calls;

@@ -40,7 +40,43 @@ static void PrintIpPortPair(const char* label, const uint8_t* value) {
          label, ip[0], ip[1], ip[2], ip[3], host_port, lidar_port);
 }
 
+static size_t MinimumValueLength(uint16_t key) {
+  switch (key) {
+    case kKeyPclDataType:
+    case kKeyWorkMode:
+    case kKeyImuDataEn:
+    case kKeySetFovMode:
+    case kKeySetEchoMode:
+    case kKeySetITOCtrl:
+    case kKeySetFogNoiseFilter:
+    case kKeyCurWorkState:
+    case kKeyFwType:
+      return 1;
+    case kKeySetNTPServerIp:
+    case kKeyVersionApp:
+    case kKeyVersionLoader:
+    case kKeyCoreTemp:
+      return 4;
+    case kKeyStateInfoHostIpCfg:
+    case kKeyLidarPointDataHostIpCfg:
+    case kKeyLidarImuHostIpCfg:
+      return 8;
+    case kKeyLidarIpCfg:
+      return 12;
+    case kKeyHmsCode:
+      return sizeof(uint32_t) * 8;
+    default:
+      return 0;
+  }
+}
+
 static void PrintKey(const LivoxLidarKeyValueParam* kv) {
+  const size_t minimum_length = MinimumValueLength(kv->key);
+  if (kv->length < minimum_length) {
+    printf("  TRUNCATED key:0x%04X len:%u expected-at-least:%u\n",
+           kv->key, kv->length, static_cast<unsigned>(minimum_length));
+    return;
+  }
   const uint8_t* v = &kv->value[0];
   switch (kv->key) {
     case kKeyPclDataType:

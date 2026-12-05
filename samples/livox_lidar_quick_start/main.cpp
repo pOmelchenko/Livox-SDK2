@@ -186,8 +186,16 @@ void QueryInternalInfoCallback(livox_status status, uint32_t handle,
   uint16_t lidar_imu_data_port = 0;
 
   uint16_t off = 0;
-  for (uint8_t i = 0; i < response->param_num; ++i) {
+  for (uint16_t i = 0; i < response->param_num; ++i) {
     LivoxLidarKeyValueParam* kv = (LivoxLidarKeyValueParam*)&response->data[off];
+    const size_t host_ip_value_size = sizeof(host_point_ipaddr) +
+        sizeof(host_point_port) + sizeof(lidar_point_port);
+    if ((kv->key == kKeyLidarPointDataHostIpCfg ||
+         kv->key == kKeyLidarImuHostIpCfg) &&
+        kv->length < host_ip_value_size) {
+      printf("Query lidar internal info returned truncated host IP data.\n");
+      return;
+    }
     if (kv->key == kKeyLidarPointDataHostIpCfg) {
       memcpy(host_point_ipaddr, &(kv->value[0]), sizeof(uint8_t) * 4);
       memcpy(&(host_point_port), &(kv->value[4]), sizeof(uint16_t));
