@@ -37,7 +37,7 @@ bool GeneralCommandHandler::GetQueryLidarInternalInfoKeys(
   UnexpectedCommandDependency();
 }
 
-const LivoxLidarCfg& GeneralCommandHandler::GetLidarCfg(const std::uint32_t) {
+LivoxLidarCfg GeneralCommandHandler::GetLidarCfg(const std::uint32_t) {
   UnexpectedCommandDependency();
 }
 

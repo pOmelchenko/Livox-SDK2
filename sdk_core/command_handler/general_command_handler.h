@@ -54,6 +54,7 @@ typedef struct {
   std::atomic<bool> is_get_loader_mode;
   std::atomic<bool> is_loader_mode;
   std::atomic<bool> is_callback;
+  uint8_t fw_query_retry_count{0};
 } DeviceInfo;
 
 class HapCommandHandle;
@@ -131,7 +132,7 @@ class GeneralCommandHandler : public noncopyable {
   void LivoxLidarInfoChange(const uint32_t handle);
   void PushLivoxLidarInfo(const uint32_t handle, const std::string& info);
   bool GetQueryLidarInternalInfoKeys(const uint32_t handle, std::set<ParamKeyName>& key_sets);
-  const LivoxLidarCfg& GetLidarCfg(const uint32_t handle);
+  LivoxLidarCfg GetLidarCfg(const uint32_t handle);
   livox_status LivoxLidarRequestReset(uint32_t handle, LivoxLidarResetCallback cb, void* client_data);
   static void QueryFwTypeCallback(livox_status status, uint32_t handle, LivoxLidarDiagInternalInfoResponse* response, void* client_data);
  private:
@@ -166,13 +167,15 @@ class GeneralCommandHandler : public noncopyable {
       const LivoxLidarInfo& lidar_info);
   void NotifyLivoxLidarInfo(uint32_t handle, uint8_t dev_type,
       const std::string& info);
-  void GetFirmwareType(const uint32_t handle, DeviceInfo& device_info);
+  void GetFirmwareType(const uint32_t handle);
   livox_status QueryFwType(const uint32_t handle);
+  void RetryQueryFwType(const uint32_t handle);
   void UpdateFwType(const uint32_t handle, const uint8_t fw_type);
  private:
   DeviceManager* device_manager_;
   std::unique_ptr<CommPort> comm_port_;
 
+  std::mutex custom_lidars_cfg_mutex_;
   std::map<uint32_t, LivoxLidarCfg> custom_lidars_cfg_map_;
 
   std::mutex dev_type_mutex_;

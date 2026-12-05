@@ -153,13 +153,17 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
   uint8_t GetDeviceType(const uint32_t handle);
   void IsLidarData(const uint32_t handle, const uint16_t lidar_port, uint8_t& dev_type);
  private:
-  bool GetCmdChannel(const uint8_t dev_type, const uint32_t handle, socket_t& sock);
-  bool GetLoggerCmdChannel(const uint8_t dev_type, const uint32_t handle, socket_t& sock);
+  bool GetCmdChannelLocked(const uint8_t dev_type, const uint32_t handle, socket_t& sock);
+  bool GetLoggerCmdChannelLocked(const uint8_t dev_type, const uint32_t handle, socket_t& sock);
  private:
   std::shared_ptr<std::vector<LivoxLidarCfg>> lidars_cfg_ptr_;
   std::shared_ptr<std::vector<LivoxLidarCfg>> custom_lidars_cfg_ptr_;
   std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_ptr_;
 
+  // Guards the dynamically discovered configuration and every socket-routing
+  // registry below. I/O callbacks run on separate detection, command, and data
+  // threads, so readers must copy routing state while holding this lock.
+  std::mutex routing_mutex_;
   std::map<uint8_t, LivoxLidarCfg> type_lidars_cfg_map_;
   std::map<uint32_t, LivoxLidarCfg> custom_lidars_cfg_map_;
 
