@@ -221,13 +221,17 @@ void DebugPointCloudHandler::StopAdmission() {
   cv_.notify_one();
 }
 
-bool DebugPointCloudHandler::WriteAndSync(const void* data, std::size_t size) {
+bool DebugPointCloudHandler::WriteFileData(const void* data, std::size_t size) {
   if (size == 0) {
     return true;
   }
   const std::size_t written = std::fwrite(data, 1, size, file_handle_);
   file_size_ += written;
-  if (written != size || std::fflush(file_handle_) != 0) {
+  return written == size;
+}
+
+bool DebugPointCloudHandler::SyncFile() {
+  if (std::fflush(file_handle_) != 0) {
     return false;
   }
 #ifdef WIN32
@@ -253,11 +257,12 @@ void DebugPointCloudHandler::WriteData() {
       local_queue.swap(data_queue_);
     }
 
-    while (!local_queue.empty()) {
+    const uint64_t size_before_batch = file_size_;
+    bool write_success = true;
+    while (write_success && !local_queue.empty()) {
       std::vector<uint8_t>& local_data = local_queue.front();
       const uint64_t queue_bytes = QueueBytes(
           static_cast<uint32_t>(local_data.size()));
-      bool write_success = true;
 
       if (!local_data.empty() && !file_handle_) {
         char name_buf[256];
@@ -282,32 +287,33 @@ void DebugPointCloudHandler::WriteData() {
           file_header.crc16 = crc_16.ccitt(
               reinterpret_cast<const uint8_t*>(&file_header),
               offsetof(LivoxLidarDebugPointCloudFileHeader, crc16));
-          write_success = WriteAndSync(&file_header, sizeof(file_header));
+          write_success = WriteFileData(&file_header, sizeof(file_header));
         }
       }
 
       if (write_success && !local_data.empty()) {
         write_success = file_size_ <= max_file_size_ &&
             local_data.size() <= max_file_size_ - file_size_ &&
-            WriteAndSync(local_data.data(), local_data.size());
+            WriteFileData(local_data.data(), local_data.size());
       }
 
       ReleaseQueuedMemory(queue_bytes);
       local_queue.pop();
-      if (!write_success) {
-        {
-          std::lock_guard<std::mutex> lock(data_mutex_);
-          enable_.store(false);
-          StopAdmission();
-        }
-        while (!local_queue.empty()) {
-          ReleaseQueuedMemory(QueueBytes(
-              static_cast<uint32_t>(local_queue.front().size())));
-          local_queue.pop();
-        }
-        DropQueuedData();
-        break;
+    }
+
+    if (!write_success || (file_size_ != size_before_batch && !SyncFile())) {
+      {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        enable_.store(false);
+        StopAdmission();
       }
+      while (!local_queue.empty()) {
+        ReleaseQueuedMemory(QueueBytes(
+            static_cast<uint32_t>(local_queue.front().size())));
+        local_queue.pop();
+      }
+      DropQueuedData();
+      break;
     }
   }
 }

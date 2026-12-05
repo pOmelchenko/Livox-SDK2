@@ -66,7 +66,8 @@ class DebugPointCloudHandler {
   void DropQueuedData();
   void ReleaseQueuedMemory(uint64_t bytes);
   void StopAdmission();
-  bool WriteAndSync(const void* data, std::size_t size);
+  bool WriteFileData(const void* data, std::size_t size);
+  bool SyncFile();
 
   std::uint32_t         handle_;
   std::string           sn_;
