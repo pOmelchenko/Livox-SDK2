@@ -38,9 +38,7 @@ jobs:
         run: ctest --test-dir build/logger-path -C Release --output-on-failure
 
       - name: Configure SDK
-        run: >-
-          cmake -S . -B build/sdk -A x64
-          "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+        run: cmake -S . -B build/sdk -A x64
 
       - name: Build SDK
         run: cmake --build build/sdk --config Release
