@@ -1,9 +1,11 @@
 #include <array>
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
-#include <vector>
 #include <thread>
+#include <vector>
 
 #include "base/logging.h"
 #include "command_handler/general_command_handler.h"
@@ -50,14 +52,69 @@ void RecordLogger(livox_status status, uint32_t, LivoxLidarLoggerResponse* respo
   if (status == kLivoxLidarStatusSuccess) Check(response && response->ret_code == 0, "logger ACK");
   Reenter(result);
 }
-std::vector<uint8_t> Ack(uint32_t sequence, uint16_t id, unsigned length) {
-  std::vector<uint8_t> payload(length ? length : 1, 0);
-  Command ack(sequence, id, kCommandTypeAck, kLidarSend, payload.data(), length);
+struct InfoResult {
+  unsigned calls = 0;
+  uint16_t count = 0;
+  uint16_t key = 0;
+  uint8_t value = 0;
+};
+void RecordInfo(livox_status status, uint32_t, LivoxLidarDiagInternalInfoResponse* response,
+                void* context) {
+  InfoResult& result = *static_cast<InfoResult*>(context);
+  ++result.calls;
+  Check(status == kLivoxLidarStatusSuccess && response && response->ret_code == 0,
+        "complete internal-info response");
+  if (response == nullptr) return;
+  result.count = response->param_num;
+  if (response->param_num == 1) {
+    std::memcpy(&result.key, response->data, sizeof(result.key));
+    uint16_t length = 0;
+    std::memcpy(&length, response->data + sizeof(result.key), sizeof(length));
+    Check(length == 1, "complete internal-info value length");
+    result.value = response->data[sizeof(result.key) + sizeof(length)];
+  }
+}
+struct FirmwareInfoResult {
+  unsigned calls = 0;
+  uint16_t length = 0;
+};
+void RecordFirmwareInfo(livox_status status, uint32_t,
+                        LivoxLidarRequestFirmwareInfoResponse* response,
+                        void* context) {
+  FirmwareInfoResult& result = *static_cast<FirmwareInfoResult*>(context);
+  ++result.calls;
+  Check(status == kLivoxLidarStatusSuccess && response,
+        "complete firmware-info response");
+  if (response) result.length = response->length;
+}
+std::vector<uint8_t> AckPayload(uint32_t sequence, uint16_t id,
+                                const std::vector<uint8_t>& payload) {
+  uint8_t empty_payload = 0;
+  uint8_t* data = payload.empty() ? &empty_payload
+                                  : const_cast<uint8_t*>(payload.data());
+  Command ack(sequence, id, kCommandTypeAck, kLidarSend, data,
+              static_cast<uint16_t>(payload.size()));
   std::array<uint8_t, 128> buffer = {};
   uint32_t size = 0;
   CommPort port;
   if (port.Pack(buffer.data(), buffer.size(), &size, ack.packet) != 0) std::abort();
   return std::vector<uint8_t>(buffer.begin(), buffer.begin() + size);
+}
+std::vector<uint8_t> Ack(uint32_t sequence, uint16_t id, unsigned length) {
+  return AckPayload(sequence, id, std::vector<uint8_t>(length, 0));
+}
+void Append16(std::vector<uint8_t>& bytes, uint16_t value) {
+  const size_t offset = bytes.size();
+  bytes.resize(offset + sizeof(value));
+  std::memcpy(bytes.data() + offset, &value, sizeof(value));
+}
+std::vector<uint8_t> InfoPayload(uint16_t count) {
+  std::vector<uint8_t> payload(
+      offsetof(LivoxLidarDiagInternalInfoResponse, data), 0);
+  std::memcpy(payload.data() +
+                  offsetof(LivoxLidarDiagInternalInfoResponse, param_num),
+              &count, sizeof(count));
+  return payload;
 }
 }
 namespace livox { namespace lidar {
@@ -138,6 +195,106 @@ void ControlAckBounds(GeneralCommandHandler& general, bool typed) {
   Deliver(general, typed, valid);
   Check(GeneralCommandHandlerTestPeer::Pending(general) == 0, "setup accepts complete ACK");
 }
+void FixedAckBounds(GeneralCommandHandler& general, bool typed) {
+  Result result;
+  Command command(78, kCommandIDLidarCollectionLog, kCommandTypeCmd, kHostSend,
+      nullptr, 0, kHandle, "192.0.2.1",
+      MakeCommandCallback<LivoxLidarLoggerResponse>(RecordLogger, &result));
+  general.AddCommand(command);
+
+  auto empty = Ack(78, kCommandIDLidarCollectionLog, 0);
+  Deliver(general, typed, empty);
+  Check(result.calls == 0, "empty fixed ACK must not complete callback");
+  Check(GeneralCommandHandlerTestPeer::Pending(general) == 1,
+        "empty fixed ACK must remain pending");
+
+  auto extended = Ack(78, kCommandIDLidarCollectionLog,
+                      sizeof(LivoxLidarLoggerResponse) + 1);
+  Deliver(general, typed, extended);
+  Check(result.calls == 1 && result.status == kLivoxLidarStatusSuccess,
+        "complete fixed ACK permits extension bytes");
+  Check(GeneralCommandHandlerTestPeer::Pending(general) == 0,
+        "complete fixed ACK consumes callback");
+}
+void InternalInfoAckBounds(GeneralCommandHandler& general, bool typed) {
+  InfoResult result;
+  Command command(79, kCommandIDLidarGetInternalInfo, kCommandTypeCmd, kHostSend,
+      nullptr, 0, kHandle, "192.0.2.1",
+      MakeCommandCallback<LivoxLidarDiagInternalInfoResponse>(RecordInfo, &result));
+  general.AddCommand(command);
+
+  std::vector<std::vector<uint8_t>> malformed;
+  malformed.push_back(std::vector<uint8_t>(
+      offsetof(LivoxLidarDiagInternalInfoResponse, data) - 1, 0));
+  malformed.push_back(InfoPayload(1));
+  auto short_parameter_header = InfoPayload(1);
+  Append16(short_parameter_header, kKeyImuDataEn);
+  malformed.push_back(short_parameter_header);
+  auto short_value = InfoPayload(1);
+  Append16(short_value, kKeyLidarPointDataHostIpCfg);
+  Append16(short_value, 8);
+  short_value.resize(short_value.size() + 7);
+  malformed.push_back(short_value);
+  auto missing_second_parameter = InfoPayload(2);
+  Append16(missing_second_parameter, kKeyImuDataEn);
+  Append16(missing_second_parameter, 1);
+  missing_second_parameter.push_back(1);
+  malformed.push_back(missing_second_parameter);
+
+  for (const auto& payload : malformed) {
+    auto ack = AckPayload(79, kCommandIDLidarGetInternalInfo, payload);
+    Deliver(general, typed, ack);
+    Check(result.calls == 0, "malformed internal-info ACK must not complete callback");
+    Check(GeneralCommandHandlerTestPeer::Pending(general) == 1,
+          "malformed internal-info ACK must remain pending");
+  }
+
+  auto valid_payload = InfoPayload(1);
+  Append16(valid_payload, kKeyImuDataEn);
+  Append16(valid_payload, 1);
+  valid_payload.push_back(1);
+  auto valid = AckPayload(79, kCommandIDLidarGetInternalInfo, valid_payload);
+  Deliver(general, typed, valid);
+  Check(result.calls == 1 && result.count == 1 &&
+        result.key == kKeyImuDataEn && result.value == 1,
+        "complete internal-info ACK reaches callback");
+  Check(GeneralCommandHandlerTestPeer::Pending(general) == 0,
+        "complete internal-info ACK consumes callback");
+}
+void FirmwareInfoAckBounds(GeneralCommandHandler& general, bool typed) {
+  FirmwareInfoResult result;
+  Command command(80, kCommandIDGeneralRequestFirmwareInfo, kCommandTypeCmd,
+      kHostSend, nullptr, 0, kHandle, "192.0.2.1",
+      MakeCommandCallback<LivoxLidarRequestFirmwareInfoResponse>(
+          RecordFirmwareInfo, &result));
+  general.AddCommand(command);
+
+  std::vector<uint8_t> malformed(
+      offsetof(LivoxLidarRequestFirmwareInfoResponse, info), 0);
+  const uint16_t declared_length = 2;
+  std::memcpy(malformed.data() +
+                  offsetof(LivoxLidarRequestFirmwareInfoResponse, length),
+              &declared_length, sizeof(declared_length));
+  malformed.push_back(0);
+  auto short_ack = AckPayload(80, kCommandIDGeneralRequestFirmwareInfo,
+                              malformed);
+  Deliver(general, typed, short_ack);
+  Check(result.calls == 0, "short firmware-info ACK must not complete callback");
+  Check(GeneralCommandHandlerTestPeer::Pending(general) == 1,
+        "short firmware-info ACK must remain pending");
+
+  const uint16_t valid_length = 1;
+  std::memcpy(malformed.data() +
+                  offsetof(LivoxLidarRequestFirmwareInfoResponse, length),
+              &valid_length, sizeof(valid_length));
+  auto valid_ack = AckPayload(80, kCommandIDGeneralRequestFirmwareInfo,
+                              malformed);
+  Deliver(general, typed, valid_ack);
+  Check(result.calls == 1 && result.length == 1,
+        "complete firmware-info ACK reaches callback");
+  Check(GeneralCommandHandlerTestPeer::Pending(general) == 0,
+        "complete firmware-info ACK consumes callback");
+}
 void SendOrdering(GeneralCommandHandler& general) {
   const uint8_t types[] = {kLivoxLidarTypeIndustrialHAP, kLivoxLidarTypeMid360,
       kLivoxLidarTypeMid360s, kLivoxLidarTypeMid360l, kLivoxLidarTypeAvia2};
@@ -183,6 +340,12 @@ int main() {
   GeneralCommandHandlerTestPeer::Seed(general);
   ControlAckBounds(general, false);
   ControlAckBounds(general, true);
+  FixedAckBounds(general, false);
+  FixedAckBounds(general, true);
+  InternalInfoAckBounds(general, false);
+  InternalInfoAckBounds(general, true);
+  FirmwareInfoAckBounds(general, false);
+  FirmwareInfoAckBounds(general, true);
   SendOrdering(general);
   general.Destory();
   return failures ? 1 : 0;

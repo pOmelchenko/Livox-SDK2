@@ -769,8 +769,15 @@ void DeviceManager::AddViewLidar(const uint32_t handle, LivoxLidarDiagInternalIn
   view_lidar_info_ptr->host_ip = detection_host_ip_;
 
   uint16_t off = 0;
-  for (uint8_t i = 0; i < response->param_num; ++i) {
+  for (uint16_t i = 0; i < response->param_num; ++i) {
     LivoxLidarKeyValueParam* kv = (LivoxLidarKeyValueParam*)&response->data[off];
+    if ((kv->key == kKeyLidarPointDataHostIpCfg ||
+         kv->key == kKeyLidarImuHostIpCfg) &&
+        kv->length < sizeof(HostIpInfoValue)) {
+      LOG_ERROR("Add view lidar failed, host IP value is truncated, the key:{}, length:{}",
+          kv->key, kv->length);
+      return;
+    }
     if (kv->key == kKeyLidarPointDataHostIpCfg) {
       memcpy(&(view_lidar_info_ptr->host_point_port), &(kv->value[4]), sizeof(uint16_t));
       memcpy(&(view_lidar_info_ptr->lidar_point_port), &(kv->value[6]), sizeof(uint16_t));

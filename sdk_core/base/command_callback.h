@@ -25,8 +25,12 @@
 #ifndef LIVOX_COMMAND_CALLBACK_H
 #define LIVOX_COMMAND_CALLBACK_H
 
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include "comm/define.h"
 #include "livox_lidar_api.h"
 
 namespace livox {
@@ -35,11 +39,83 @@ namespace lidar {
 class CommandCallback {
  public:
   virtual ~CommandCallback() {}
+  virtual bool IsResponseValid(const void *data, uint32_t data_len) const {
+    return false;
+  }
   virtual void operator()(livox_status status,uint32_t handle, void *data) = 0;
 };
 
+template <class ResponseType>
+struct CommandResponseValidator {
+  static bool IsValid(const void *data, uint32_t data_len) {
+    return data != nullptr && data_len >= sizeof(ResponseType);
+  }
+};
+
+template <>
+struct CommandResponseValidator<LivoxLidarDiagInternalInfoResponse> {
+  static bool IsValid(const void *data, uint32_t data_len) {
+    const size_t response_header =
+        offsetof(LivoxLidarDiagInternalInfoResponse, data);
+    if (data == nullptr || data_len < response_header) {
+      return false;
+    }
+
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    uint16_t param_num = 0;
+    std::memcpy(&param_num,
+                bytes + offsetof(LivoxLidarDiagInternalInfoResponse, param_num),
+                sizeof(param_num));
+
+    const size_t param_header = offsetof(LivoxLidarKeyValueParam, value);
+    size_t offset = response_header;
+    for (uint16_t i = 0; i < param_num; ++i) {
+      const size_t remaining = data_len - offset;
+      if (remaining < param_header) {
+        return false;
+      }
+
+      uint16_t value_len = 0;
+      std::memcpy(&value_len,
+                  bytes + offset + offsetof(LivoxLidarKeyValueParam, length),
+                  sizeof(value_len));
+      if (value_len > remaining - param_header) {
+        return false;
+      }
+      offset += param_header + value_len;
+    }
+    return true;
+  }
+};
+
+template <>
+struct CommandResponseValidator<LivoxLidarRequestFirmwareInfoResponse> {
+  static bool IsValid(const void *data, uint32_t data_len) {
+    const size_t response_header =
+        offsetof(LivoxLidarRequestFirmwareInfoResponse, info);
+    if (data == nullptr || data_len < response_header) {
+      return false;
+    }
+
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    uint16_t info_len = 0;
+    std::memcpy(&info_len,
+                bytes + offsetof(LivoxLidarRequestFirmwareInfoResponse, length),
+                sizeof(info_len));
+    return info_len <= data_len - response_header;
+  }
+};
+
+template <class ResponseType>
+class TypedCommandCallback : public CommandCallback {
+ public:
+  bool IsResponseValid(const void *data, uint32_t data_len) const override {
+    return CommandResponseValidator<ResponseType>::IsValid(data, data_len);
+  }
+};
+
 template <class T, class ResponseType>
-class MemberFunctionCallback : public CommandCallback {
+class MemberFunctionCallback : public TypedCommandCallback<ResponseType> {
  public:
   typedef void (T::*MemFn)(livox_status status, uint32_t handle, ResponseType *data);
 
@@ -56,7 +132,7 @@ class MemberFunctionCallback : public CommandCallback {
 };
 
 template <class T>
-class MemberFunctionCallback<T, uint8_t> : public CommandCallback {
+class MemberFunctionCallback<T, uint8_t> : public TypedCommandCallback<uint8_t> {
  public:
   typedef void (T::*MemFn)(livox_status status, uint32_t handle, uint8_t response);
 
@@ -84,7 +160,7 @@ std::shared_ptr<CommandCallback> MakeCommandCallback(T *cls,
 }
 
 template <class T>
-class FunctionStatusCallback : public CommandCallback {
+class FunctionStatusCallback : public TypedCommandCallback<T> {
  public:
   typedef void (*Fn)(livox_status status, uint32_t handle, T *data, void *client_data);
 
@@ -109,7 +185,7 @@ class FunctionStatusCallback : public CommandCallback {
 };
 
 template <>
-class FunctionStatusCallback<uint8_t> : public CommandCallback {
+class FunctionStatusCallback<uint8_t> : public TypedCommandCallback<uint8_t> {
  public:
   typedef void (*Fn)(livox_status status, uint32_t handle, uint8_t data, void *client_data);
 
@@ -152,7 +228,7 @@ std::shared_ptr<CommandCallback> MakeCommandCallback(
 }
 
 template <class T>
-class MessageCallback : public CommandCallback {
+class MessageCallback : public TypedCommandCallback<T> {
  public:
   typedef void (*Fn)(livox_status status, uint32_t handle, T *data);
 
@@ -169,7 +245,7 @@ class MessageCallback : public CommandCallback {
 };
 
 template <class ResponseType>
-class BoostFunctionMessageCallback : public CommandCallback {
+class BoostFunctionMessageCallback : public TypedCommandCallback<ResponseType> {
  public:
   typedef std::function<void(livox_status, uint8_t, ResponseType *)> Fn;
 
@@ -198,7 +274,7 @@ std::shared_ptr<CommandCallback> MakeMessageCallback(typename BoostFunctionMessa
 }
 
 template <class T, class ResponseType>
-class MemberMessageCallback : public CommandCallback {
+class MemberMessageCallback : public TypedCommandCallback<ResponseType> {
  public:
   typedef void (T::*MemFn)(livox_status status, uint32_t handle, ResponseType *data);
 
@@ -223,7 +299,7 @@ std::shared_ptr<CommandCallback> MakeMemberMessageCallback(
 }
 
 template <class ResponseType>
-class BoostFunctionCallback : public CommandCallback {
+class BoostFunctionCallback : public TypedCommandCallback<ResponseType> {
  public:
   typedef std::function<void(uint8_t, uint8_t, ResponseType *)> Fn;
   BoostFunctionCallback(const Fn &func) : func_(func) {}
@@ -242,7 +318,7 @@ class BoostFunctionCallback : public CommandCallback {
 };
 
 template <>
-class BoostFunctionCallback<uint8_t> : public CommandCallback {
+class BoostFunctionCallback<uint8_t> : public TypedCommandCallback<uint8_t> {
  public:
   typedef std::function<void(uint8_t, uint8_t, uint8_t)> Fn;
   BoostFunctionCallback(const Fn &func) : func_(func) {}
