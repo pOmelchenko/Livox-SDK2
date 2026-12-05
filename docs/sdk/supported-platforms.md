@@ -18,10 +18,11 @@ These statements describe inherited project intent. They are not evidence that
 every combination, device family, firmware, generator, or downstream commit was
 tested.
 
-The SDK declares `cmake_minimum_required(VERSION 3.0...3.5)`. The 3.0
-minimum is preserved, and the 3.5 policy version lets CMake 4 configure the SDK
-with the standard quick-start command. CMake versions before 3.12 use the 3.0
-minimum for policy selection.
+The SDK declares `cmake_minimum_required(VERSION 3.0...3.10)`. The 3.0
+minimum is preserved, and the 3.10 policy version lets CMake 4 configure the
+SDK with the standard quick-start command and avoids the deprecation warning
+for older policy versions. CMake versions before 3.12 use the 3.0 minimum for
+policy selection.
 
 ## Source portability
 
