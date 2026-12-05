@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -34,6 +36,8 @@ std::condition_variable pending_cv;
 PendingCommand pending_command = PendingCommand::kNone;
 std::shared_ptr<CommandCallback> pending_callback;
 bool duplicate_pending_callback = false;
+bool report_first_start_failure_inline = false;
+bool reject_transfer = false;
 int failures = 0;
 
 void Check(bool condition, const char* message) {
@@ -76,8 +80,13 @@ namespace livox {
 namespace lidar {
 
 livox_status CommandImpl::LivoxLidarStartUpgrade(
-    uint32_t, uint8_t*, uint16_t,
+    uint32_t handle, uint8_t*, uint16_t,
     const std::shared_ptr<CommandCallback>& callback) {
+  if (report_first_start_failure_inline) {
+    report_first_start_failure_inline = false;
+    (*callback)(kLivoxLidarStatusSendFailed, handle, nullptr);
+    return kLivoxLidarStatusSendFailed;
+  }
   QueueCallback(PendingCommand::kStart, callback);
   return kLivoxLidarStatusSuccess;
 }
@@ -85,6 +94,9 @@ livox_status CommandImpl::LivoxLidarStartUpgrade(
 livox_status CommandImpl::LivoxLidarXferFirmware(
     uint32_t, uint8_t*, uint16_t,
     const std::shared_ptr<CommandCallback>& callback) {
+  if (reject_transfer) {
+    return kLivoxLidarStatusSendFailed;
+  }
   QueueCallback(PendingCommand::kTransfer, callback);
   return kLivoxLidarStatusSuccess;
 }
@@ -112,6 +124,59 @@ livox_status CommandImpl::LivoxLidarRequestReboot(
 }  // namespace lidar
 }  // namespace livox
 
+namespace {
+
+void CheckWorkerCreationFailure(Firmware& firmware) {
+  LivoxLidarUpgrader upgrader(firmware, kHandle);
+  int errors = 0;
+  upgrader.AddUpgradeProgressObserver([&](uint32_t handle, LivoxLidarUpgradeState state) {
+    Check(handle == kHandle && state.state == kLivoxLidarEventErr,
+          "worker launch failure reports an error for this device");
+    Check(!upgrader.IsUpgradeError(), "worker error publishes after its observer");
+    ++errors;
+  });
+  const bool started = upgrader.StartUpgradeLivoxLidar([](LivoxLidarUpgrader*) -> std::thread {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+  });
+  Check(!started && upgrader.IsUpgradeError() && errors == 1,
+        "worker launch failure completes once and allows teardown");
+}
+
+void CheckCommandSubmissionFailures(Firmware& firmware) {
+  // First send reports its failure inline and queues a retry. Later, the
+  // transfer command returns an error without delivering any callback.
+  report_first_start_failure_inline = true;
+  reject_transfer = true;
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::vector<LivoxLidarFsmEvent> events;
+  LivoxLidarUpgrader upgrader(firmware, kHandle);
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    std::lock_guard<std::mutex> lock(mutex);
+    events.push_back(state.state);
+    cv.notify_all();
+  });
+  Check(upgrader.StartUpgradeLivoxLidar(), "worker starts for submission failure checks");
+  auto retry = TakeCallback(PendingCommand::kStart);
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock, [&]() { return events.size() >= 2; });
+    Check(std::count(events.begin(), events.end(), kLivoxLidarEventRequestUpgrade) == 2,
+          "an inline send failure preserves its callback's retry");
+  }
+  LivoxLidarStartUpgradeResponse response = {};
+  Deliver(retry, &response);
+  Check(upgrader.IsUpgradeError(), "an unreported transfer submission failure completes the session");
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    Check(std::count(events.begin(), events.end(), kLivoxLidarEventErr) == 1,
+          "the observer receives exactly one terminal error");
+  }
+  reject_transfer = false;
+}
+
+}  // namespace
+
 int main() {
   Firmware firmware;
   firmware.header_.firmware_length = 1;
@@ -123,6 +188,8 @@ int main() {
 
   std::mutex terminal_mutex;
   std::condition_variable terminal_cv;
+  bool release_previous_observer = false;
+  bool previous_observer_entered = false;
   bool terminal_observer_entered = false;
   bool release_terminal_observer = false;
 
@@ -136,7 +203,12 @@ int main() {
         }
         progress_cv.notify_all();
 
-        if (state.state == kLivoxLidarEventReinit) {
+        if (state.state == kLivoxLidarEventComplete) {
+          std::unique_lock<std::mutex> lock(terminal_mutex);
+          previous_observer_entered = true;
+          terminal_cv.notify_all();
+          terminal_cv.wait(lock, [&]() { return release_previous_observer; });
+        } else if (state.state == kLivoxLidarEventReinit) {
           std::unique_lock<std::mutex> lock(terminal_mutex);
           terminal_observer_entered = true;
           terminal_cv.notify_all();
@@ -166,10 +238,14 @@ int main() {
 
   LivoxLidarGetUpgradeProgressResponse progress_response = {};
   progress_response.progress = 100;
-  Deliver(callback, &progress_response);
+  std::thread progress_delivery([&]() { Deliver(callback, &progress_response); });
   std::shared_ptr<CommandCallback> terminal_callback =
       TakeCallback(PendingCommand::kReboot);
 
+  {
+    std::unique_lock<std::mutex> lock(terminal_mutex);
+    terminal_cv.wait(lock, [&]() { return previous_observer_entered; });
+  }
   std::thread terminal_delivery([terminal_callback]() {
     LivoxLidarRebootResponse reboot_response = {};
     Deliver(terminal_callback, &reboot_response);
@@ -178,7 +254,10 @@ int main() {
   {
     std::unique_lock<std::mutex> lock(terminal_mutex);
     terminal_cv.wait(lock, [&]() { return terminal_observer_entered; });
+    release_previous_observer = true;
   }
+  terminal_cv.notify_all();
+  progress_delivery.join();
   Check(!upgrader->IsUpgradeComplete(),
         "terminal state remains unpublished while observer runs");
 
@@ -232,6 +311,9 @@ int main() {
   }
   Check(!duplicate_pending_callback,
         "upgrade keeps only one protocol callback pending");
+
+  CheckWorkerCreationFailure(firmware);
+  CheckCommandSubmissionFailures(firmware);
 
   if (failures != 0) {
     std::cerr << failures << " upgrade lifecycle test(s) failed\n";

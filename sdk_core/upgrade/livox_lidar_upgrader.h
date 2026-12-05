@@ -53,6 +53,7 @@ class LivoxLidarUpgrader {
 
   void AddUpgradeProgressObserver(UpgradeProgressCallback observer);
   bool StartUpgradeLivoxLidar();
+  bool StartUpgradeLivoxLidar(std::thread (*launch_worker)(LivoxLidarUpgrader*));
 
   livox_status StartUpgrade();
   livox_status XferFirmware();
@@ -84,12 +85,13 @@ class LivoxLidarUpgrader {
   enum CompletionState {
     kUpgradeNotStarted,
     kUpgradeRunning,
+    kUpgradeFinishing,
     kUpgradeSucceeded,
     kUpgradeFailed
   };
 
   void WaitForUpgradeCompletion();
-  void PublishTerminalState(uint32_t fsm_state);
+  void PublishTerminalState(CompletionState result);
   void StopCallbacks();
 
   const Firmware& firmware_;
@@ -102,7 +104,7 @@ class LivoxLidarUpgrader {
   uint8_t progress_;
 
   uint32_t try_count_;
-  std::shared_ptr<std::thread> upgrade_thread_;
+  std::thread upgrade_thread_;
   UpgradeProgressCallback observer_;
   std::mutex completion_mutex_;
   std::condition_variable completion_cv_;

@@ -43,9 +43,10 @@ not qualify physical-device shutdown, firmware logging, or consumer adoption.
 
 `upgrade_lifecycle/` compiles the production upgrader and firmware parser with
 command submission replaced by a deterministic callback queue. It drives the
-complete upgrade acknowledgement sequence, holds the terminal progress
-observer, and checks that completion remains unpublished until that observer
-returns. It then destroys the upgrader while retaining a terminal callback and
+complete upgrade acknowledgement sequence, overlaps the final two progress observers, and checks
+that completion remains unpublished until the terminal observer returns. It
+also covers worker launch failure and both forms of send failure (with an
+inline retry callback and without a callback). It then destroys the upgrader while retaining a terminal callback and
 checks that late delivery is detached from the released object. No network or
 device is contacted.
 

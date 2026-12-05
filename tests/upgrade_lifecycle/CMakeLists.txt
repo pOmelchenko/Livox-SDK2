@@ -49,5 +49,6 @@ add_test(
   COMMAND livox_upgrade_lifecycle_tests
 )
 set_tests_properties(livox_upgrade_lifecycle_tests PROPERTIES
+  TIMEOUT 45
   LABELS downstream_regression
 )
