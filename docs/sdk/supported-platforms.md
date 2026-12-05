@@ -18,11 +18,10 @@ These statements describe inherited project intent. They are not evidence that
 every combination, device family, firmware, generator, or downstream commit was
 tested.
 
-CMake 4 no longer configures a project declaring a pre-3.5 policy version
-unless the caller supplies a compatibility floor. The repository quick start
-therefore passes `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`; this is a configure-time
-compatibility selection, not a change to the inherited minimum declaration or a
-platform support claim.
+The SDK declares `cmake_minimum_required(VERSION 3.0...3.5)`. The 3.0
+minimum is preserved, and the 3.5 policy version lets CMake 4 configure the SDK
+with the standard quick-start command. CMake versions before 3.12 use the 3.0
+minimum for policy selection.
 
 ## Source portability
 
