@@ -25,6 +25,7 @@ std::mutex transport_mutex;
 std::map<socket_t, uint16_t> sockets;
 std::vector<std::vector<uint8_t>> commands;
 socket_t next_socket = 10;
+uint16_t fail_bind_port = 0;
 void ProbeRole() {
   const auto config = livox::lidar::DeviceManager::GetInstance().sdk_framework_cfg_ptr_;
   if (!config || config->master_sdk != expected_master) ++invalid_startup_roles;
@@ -48,6 +49,10 @@ std::vector<std::vector<uint8_t>> Commands() {
   std::lock_guard<std::mutex> lock(transport_mutex);
   return commands;
 }
+void FailNextBind(uint16_t port) {
+  std::lock_guard<std::mutex> lock(transport_mutex);
+  fail_bind_port = port;
+}
 unsigned SocketsAt(uint16_t port) {
   std::lock_guard<std::mutex> lock(transport_mutex);
   unsigned count = 0;
@@ -61,6 +66,10 @@ namespace util {
 socket_t CreateSocket(uint16_t port, bool, bool, bool, const std::string,
                       const std::string) {
   std::lock_guard<std::mutex> lock(view_mode_test::transport_mutex);
+  if (port && view_mode_test::fail_bind_port == port) {
+    view_mode_test::fail_bind_port = 0;
+    return -1;
+  }
   const auto socket = view_mode_test::next_socket++;
   view_mode_test::sockets[socket] = port;
   return socket;

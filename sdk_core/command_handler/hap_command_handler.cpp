@@ -51,6 +51,7 @@ bool HapCommandHandler::Init(bool is_view) {
 }
 
 bool HapCommandHandler::Init(const std::map<uint32_t, LivoxLidarCfg>& custom_lidars_cfg_map) {
+  std::lock_guard<std::mutex> lock(device_mutex_);
   for (const auto& it : custom_lidars_cfg_map) {
     if (it.second.device_type == kLivoxLidarTypeIndustrialHAP && custom_lidars_.find(it.first) == custom_lidars_.end()) {
       custom_lidars_[it.first] = it.second;
@@ -101,18 +102,19 @@ void HapCommandHandler::UpdateLidarCfg(const ViewLidarIpInfo& view_lidar_info) {
 }
 
 void HapCommandHandler::UpdateLidarCfg(const uint32_t handle, const uint16_t lidar_cmd_port) {
+  LivoxLidarCfg lidar_cfg = {};
   {
     std::lock_guard<std::mutex> lock(device_mutex_);
     if (devices_.find(handle) != devices_.end()) {
       return;
     }
+    const auto configured_lidar = custom_lidars_.find(handle);
+    if (configured_lidar == custom_lidars_.end()) {
+      return;
+    }
+    lidar_cfg = configured_lidar->second;
   }
-
-  if (custom_lidars_.find(handle) != custom_lidars_.end()) {
-    const LivoxLidarCfg& lidar_cfg = custom_lidars_[handle];
-    SetCustomLidar(handle, lidar_cmd_port, lidar_cfg);
-    return;
-  }
+  SetCustomLidar(handle, lidar_cmd_port, lidar_cfg);
 }
 
 void HapCommandHandler::SetViewLidar(const ViewLidarIpInfo& view_lidar_info) {

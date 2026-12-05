@@ -79,34 +79,34 @@ bool GeneralCommandHandler::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& cu
     device_manager_ = device_manager;
     comm_port_.reset(new CommPort());
   }
-  if (lidars_command_handler_.find(kLivoxLidarTypeIndustrialHAP) == lidars_command_handler_.end()) {
-    lidars_command_handler_[kLivoxLidarTypeIndustrialHAP].reset(new HapCommandHandler(device_manager_));
+  {
+    std::lock_guard<std::mutex> lock(command_handle_mutex_);
+    if (lidars_command_handler_.find(kLivoxLidarTypeIndustrialHAP) == lidars_command_handler_.end()) {
+      lidars_command_handler_[kLivoxLidarTypeIndustrialHAP].reset(new HapCommandHandler(device_manager_));
+    }
+    if (lidars_command_handler_.find(kLivoxLidarTypeMid360) == lidars_command_handler_.end()) {
+      lidars_command_handler_[kLivoxLidarTypeMid360].reset(new Mid360CommandHandler(device_manager_));
+    }
+    if (lidars_command_handler_.find(kLivoxLidarTypeMid360s) == lidars_command_handler_.end()) {
+      lidars_command_handler_[kLivoxLidarTypeMid360s].reset(new Mid360sCommandHandler(device_manager_));
+    }
+    if (lidars_command_handler_.find(kLivoxLidarTypeAvia2) == lidars_command_handler_.end()) {
+      lidars_command_handler_[kLivoxLidarTypeAvia2].reset(new Avia2CommandHandler(device_manager_));
+    }
+    if (lidars_command_handler_.find(kLivoxLidarTypeMid360l) == lidars_command_handler_.end()) {
+      lidars_command_handler_[kLivoxLidarTypeMid360l].reset(new Mid360lCommandHandler(device_manager_));
+    }
   }
-  if (lidars_command_handler_.find(kLivoxLidarTypeMid360) == lidars_command_handler_.end()) {
-    lidars_command_handler_[kLivoxLidarTypeMid360].reset(new Mid360CommandHandler(device_manager_));
+  for (const auto& cfg : *custom_lidars_cfg_ptr) {
+    AddDetectedLidar(inet_addr(cfg.lidar_net_info.lidar_ipaddr.c_str()), cfg);
   }
-  if (lidars_command_handler_.find(kLivoxLidarTypeMid360s) == lidars_command_handler_.end()) {
-    lidars_command_handler_[kLivoxLidarTypeMid360s].reset(new Mid360sCommandHandler(device_manager_));
-  }
-  if (lidars_command_handler_.find(kLivoxLidarTypeAvia2) == lidars_command_handler_.end()) {
-    lidars_command_handler_[kLivoxLidarTypeAvia2].reset(new Avia2CommandHandler(device_manager_));
-  }
-  if (lidars_command_handler_.find(kLivoxLidarTypeMid360l) == lidars_command_handler_.end()) {
-    lidars_command_handler_[kLivoxLidarTypeMid360l].reset(new Mid360lCommandHandler(device_manager_));
-  }
-  AddDetectedLidar(custom_lidars_cfg_ptr);
   EnableCallbackOperations();
   return true;
 }
 
-void GeneralCommandHandler::AddDetectedLidar(const std::shared_ptr<std::vector<LivoxLidarCfg>>& custom_lidars_cfg_ptr) {
-  for (auto it = custom_lidars_cfg_ptr->begin(); it != custom_lidars_cfg_ptr->end(); ++it) {
-    const LivoxLidarCfg& lidar_cfg = *it;
-    uint32_t lidar_ip = inet_addr(lidar_cfg.lidar_net_info.lidar_ipaddr.c_str());
-    if (custom_lidars_cfg_map_.find(lidar_ip) == custom_lidars_cfg_map_.end()) {
-      custom_lidars_cfg_map_[lidar_ip] = lidar_cfg;
-    }
-  }
+void GeneralCommandHandler::AddDetectedLidar(uint32_t handle, const LivoxLidarCfg& cfg) {
+  std::lock_guard<std::mutex> lock(custom_lidars_cfg_mutex_);
+  custom_lidars_cfg_map_.emplace(handle, cfg);
 }
 
 void GeneralCommandHandler::Destory() {
@@ -114,7 +114,10 @@ void GeneralCommandHandler::Destory() {
 
   device_manager_ = nullptr;
   comm_port_.reset(nullptr);
-  custom_lidars_cfg_map_.clear();
+  {
+    std::lock_guard<std::mutex> lock(custom_lidars_cfg_mutex_);
+    custom_lidars_cfg_map_.clear();
+  }
   {
     std::lock_guard<std::mutex> lock(dev_type_mutex_);
     device_dev_type_.clear();
@@ -303,29 +306,34 @@ bool GeneralCommandHandler::VerifyNetSegment(const DetectionData* detection_data
 
 void GeneralCommandHandler::CreateCommandHandler(const uint8_t dev_type) {
   if (!is_view_) {
+    std::map<uint32_t, LivoxLidarCfg> custom_lidars_cfg_map;
+    {
+      std::lock_guard<std::mutex> lock(custom_lidars_cfg_mutex_);
+      custom_lidars_cfg_map = custom_lidars_cfg_map_;
+    }
     std::lock_guard<std::mutex> lock(command_handle_mutex_);
     if (dev_type == kLivoxLidarTypeIndustrialHAP) {      
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     } else if (dev_type == kLivoxLidarTypeMid360) {     
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     } else if (dev_type == kLivoxLidarTypePA) {     
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     } else if (dev_type == kLivoxLidarTypeMid360s) {
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     } else if (dev_type == kLivoxLidarTypeAvia2) {
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     } else if (dev_type == kLivoxLidarTypeMid360l) {
-      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map_))) {
+      if (!(lidars_command_handler_[dev_type]->Init(custom_lidars_cfg_map))) {
         LOG_ERROR("General command handler init failed, the lidar of type:{} command init failed.", dev_type);
       }
     }
@@ -408,54 +416,75 @@ void GeneralCommandHandler::HandleAcceptedDetectionData(
       std::to_string(detection_data->lidar_ip[2]) + "." +
       std::to_string(detection_data->lidar_ip[3]);
 
-  if (devices_.find(handle) != devices_.end()) {
-    DeviceInfo& device_info = devices_[handle];
-    if (!(device_info.is_update_cfg.load()) && (device_info.is_get_loader_mode.load()) && !(device_info.is_loader_mode.load())) {
-      if (!is_view_) {
-        UpdateLidarCfg(detection_data->dev_type, handle, detection_data->cmd_port);
+  bool known_device = false;
+  bool is_update_cfg = false;
+  bool is_get_loader_mode = false;
+  bool is_loader_mode = false;
+  std::string known_serial_number;
+  {
+    std::unique_lock<std::mutex> dev_type_lock(dev_type_mutex_, std::defer_lock);
+    std::unique_lock<std::mutex> devices_lock(devices_mutex_, std::defer_lock);
+    std::lock(dev_type_lock, devices_lock);
+
+    const auto known = devices_.find(handle);
+    if (known != devices_.end()) {
+      known_device = true;
+      is_update_cfg = known->second.is_update_cfg.load();
+      is_get_loader_mode = known->second.is_get_loader_mode.load();
+      is_loader_mode = known->second.is_loader_mode.load();
+      known_serial_number = known->second.sn;
+    } else {
+      const auto device_type = device_dev_type_.find(handle);
+      if (device_type != device_dev_type_.end()) {
+        if (device_type->second != detection_data->dev_type) {
+          LOG_ERROR("Lidar dev type conflic, the lidar ip:{}, the dev_type1:{}, the dev_type2:{}",
+              lidar_ip.c_str(), device_type->second, detection_data->dev_type);
+        }
+      } else {
+        device_dev_type_[handle] = detection_data->dev_type;
       }
+
+      DeviceInfo& device_info = devices_[handle];
+      device_info.sn = serial_number;
+      device_info.lidar_ip = lidar_ip;
+      device_info.dev_type = detection_data->dev_type;
+      device_info.is_get_loader_mode.store(false);
+      device_info.is_update_cfg.store(false);
+      device_info.is_callback.store(false);
+      device_info.fw_query_retry_count = 0;
+    }
+  }
+
+  if (known_device) {
+    if (!is_update_cfg && is_get_loader_mode && !is_loader_mode && !is_view_) {
+      UpdateLidarCfg(detection_data->dev_type, handle, detection_data->cmd_port);
     }
 
-    if (device_info.sn != serial_number) {
+    if (known_serial_number != serial_number) {
       LOG_ERROR("Lidar ip conflic, the lidar ip:{}, the sn1:{}, the sn2:{}", lidar_ip.c_str(),
-          device_info.sn, serial_number);
+          known_serial_number, serial_number);
     }
 
     if (device_manager_) {
-      device_manager_->HandleDetectionData(handle, detection_data, device_info.is_get_loader_mode.load(),
-          device_info.is_loader_mode.load());
+      device_manager_->HandleDetectionData(handle, detection_data, is_get_loader_mode,
+          is_loader_mode);
     }
     return;
   }
 
-  {
-    std::lock_guard<std::mutex> lock(dev_type_mutex_);
-    if (device_dev_type_.find(handle) != device_dev_type_.end()) {
-      if (device_dev_type_[handle] != detection_data->dev_type) {
-        LOG_ERROR("Lidar dev type conflic, the lidar ip:{}, the dev_type1:{}, the dev_type2:{}",
-            lidar_ip.c_str(), device_dev_type_[handle], detection_data->dev_type);
-      }
-    } else {
-      device_dev_type_[handle] = detection_data->dev_type;
-    }
-  }
-
-  DeviceInfo& device_info = devices_[handle];
-  device_info.sn = serial_number;
-  device_info.lidar_ip = lidar_ip;
-  device_info.dev_type = detection_data->dev_type;
-  device_info.is_get_loader_mode.store(false);
-  device_info.is_update_cfg.store(false);
-  device_info.is_callback.store(false);
-  GetFirmwareType(handle, device_info);
+  GetFirmwareType(handle);
 }
 
-void GeneralCommandHandler::GetFirmwareType(const uint32_t handle, DeviceInfo& device_info) {
+void GeneralCommandHandler::GetFirmwareType(const uint32_t handle) {
   if (!device_manager_->sdk_framework_cfg_ptr_->master_sdk) {
     return;
   }
-  if (device_info.is_get_loader_mode.load()) {
-    return;
+  {
+    std::lock_guard<std::mutex> lock(devices_mutex_);
+    const auto device = devices_.find(handle);
+    if (device == devices_.end() || device->second.is_get_loader_mode.load()) {
+      return;
+    }
   }
 
   QueryFwType(handle);
@@ -463,50 +492,33 @@ void GeneralCommandHandler::GetFirmwareType(const uint32_t handle, DeviceInfo& d
 
 void GeneralCommandHandler::QueryFwTypeCallback(livox_status status, uint32_t handle,
     LivoxLidarDiagInternalInfoResponse* response, void* client_data) {
-  static int8_t count = 0;
-  if (count > 10) {
-    LOG_ERROR("Query livox lidar failed, the retry time more than 10.");
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->UpdateFwType(handle, 1);
-    count = 0;
-    return;
-  }
-
   if (client_data == nullptr) {
     LOG_ERROR("Query livox lidar Fw type failed, client data is nullptr.");
-    count += 1;
     return;
   }
+  GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
 
   if (status != kLivoxLidarStatusSuccess) {
     LOG_ERROR("Query livox lidar Fw type failed, the status:{}", status);
-    count += 1;
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->QueryFwType(handle);
+    self->RetryQueryFwType(handle);
     return;
   }
 
   if (response == nullptr) {
     LOG_ERROR("Query livox lidar Fw type failed, the response is nullptr.");
-    count += 1;
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->QueryFwType(handle);
+    self->RetryQueryFwType(handle);
     return;
   }
 
   if (response->ret_code != 0) {
     LOG_ERROR("Query livox lidar Fw type failed, the ret_code:{}", response->ret_code);
-    count += 1;
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->QueryFwType(handle);
+    self->RetryQueryFwType(handle);
     return;
   }
 
   // if (response->param_num != 1) {
   //   LOG_ERROR("Query livox lidar Fw type failed, the key_num:{}", response->param_num);
-  //   count += 1;
-  //   GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-  //   self->QueryFwType(handle);
+  //   self->RetryQueryFwType(handle);
   //   return;
   // }
 
@@ -514,17 +526,13 @@ void GeneralCommandHandler::QueryFwTypeCallback(livox_status status, uint32_t ha
   LivoxLidarKeyValueParam* kv = (LivoxLidarKeyValueParam*)&response->data[off];
   if (kv->key != kKeyFwType) {
     LOG_ERROR("Query Fw type filed, the key had fault, the key:{}", kv->key);
-    count += 1;
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->QueryFwType(handle);
+    self->RetryQueryFwType(handle);
     return;
   }
   off += sizeof(uint16_t) * 2;
   if (kv->length != sizeof(uint8_t)) {
     LOG_ERROR("Query Fw type failed, the val lenth is error, the len:", kv->length);
-    count += 1;
-    GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
-    self->QueryFwType(handle);
+    self->RetryQueryFwType(handle);
     return;
   }
 
@@ -532,15 +540,38 @@ void GeneralCommandHandler::QueryFwTypeCallback(livox_status status, uint32_t ha
   memcpy(&fw_type, &(response->data[off]), kv->length);
   LOG_INFO("Query Fw type succ, the fw_type:{}", fw_type);
 
-  count = 0;
-
-  GeneralCommandHandler* self = (GeneralCommandHandler*)(client_data);
   self->UpdateFwType(handle, fw_type);
 }
 
+void GeneralCommandHandler::RetryQueryFwType(const uint32_t handle) {
+  bool retry_limit_reached = false;
+  {
+    std::lock_guard<std::mutex> lock(devices_mutex_);
+    const auto device = devices_.find(handle);
+    if (device == devices_.end()) {
+      return;
+    }
+    ++device->second.fw_query_retry_count;
+    if (device->second.fw_query_retry_count > 10) {
+      device->second.fw_query_retry_count = 0;
+      retry_limit_reached = true;
+    }
+  }
+
+  if (retry_limit_reached) {
+    LOG_ERROR("Query livox lidar failed, the retry time more than 10.");
+    UpdateFwType(handle, 1);
+    return;
+  }
+  QueryFwType(handle);
+}
+
 void GeneralCommandHandler::UpdateFwType(const uint32_t handle, const uint8_t fw_type) {
-  if (devices_.find(handle) != devices_.end()) {
-    DeviceInfo& device_info = devices_[handle];
+  std::lock_guard<std::mutex> lock(devices_mutex_);
+  const auto device = devices_.find(handle);
+  if (device != devices_.end()) {
+    DeviceInfo& device_info = device->second;
+    device_info.fw_query_retry_count = 0;
     device_info.is_get_loader_mode.store(true);
     if (fw_type) {
       device_info.is_loader_mode.store(false);
@@ -591,13 +622,15 @@ void GeneralCommandHandler::LivoxLidarInfoChange(const uint32_t handle) {
   bool is_loader_mode = false;
   bool is_callback = false;
   {
-    devices_[handle].is_update_cfg.store(true);
-    if (devices_.find(handle) == devices_.end()) {
+    std::lock_guard<std::mutex> lock(devices_mutex_);
+    const auto device = devices_.find(handle);
+    if (device == devices_.end()) {
       LOG_ERROR("Lidar info change failed, can not found device, the handle:{}", handle);
       return;
     }
 
-    DeviceInfo& device_info = devices_[handle];
+    DeviceInfo& device_info = device->second;
+    device_info.is_update_cfg.store(true);
     is_loader_mode = device_info.is_loader_mode.load();
     is_callback = device_info.is_callback.load();
     device_info.is_callback.store(true);
@@ -919,17 +952,25 @@ bool GeneralCommandHandler::GetQueryLidarInternalInfoKeys(const uint32_t handle,
   return false;
 }
 
-const LivoxLidarCfg& GeneralCommandHandler::GetLidarCfg(const uint32_t handle) {
-  return custom_lidars_cfg_map_[handle];
+LivoxLidarCfg GeneralCommandHandler::GetLidarCfg(const uint32_t handle) {
+  std::lock_guard<std::mutex> lock(custom_lidars_cfg_mutex_);
+  const auto lidar_cfg = custom_lidars_cfg_map_.find(handle);
+  if (lidar_cfg != custom_lidars_cfg_map_.end()) {
+    return lidar_cfg->second;
+  }
+  return LivoxLidarCfg{};
 }
 
 livox_status GeneralCommandHandler::LivoxLidarRequestReset(uint32_t handle, LivoxLidarResetCallback cb, void* client_data) {
   LivoxLidarResetRequest reset_request;
   std::string sn;
-  if (devices_.find(handle) != devices_.end()) {
-    sn = devices_[handle].sn;
-  } else {
-    return kLivoxLidarStatusChannelNotExist;
+  {
+    std::lock_guard<std::mutex> lock(devices_mutex_);
+    const auto device = devices_.find(handle);
+    if (device == devices_.end()) {
+      return kLivoxLidarStatusChannelNotExist;
+    }
+    sn = device->second.sn;
   }
 
   if (sn.size() > 16) {

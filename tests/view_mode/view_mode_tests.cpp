@@ -87,7 +87,7 @@ void OnInfo(uint32_t handle, const LivoxLidarInfo* info, void* context) {
   Require(std::strcmp(info->sn, "view-test") == 0, "public serial value");
   ++result.calls;
 }
-void ExerciseViewDiscovery(uint8_t type) {
+void ExerciseViewDiscovery(uint8_t type, bool retry_bind) {
   DiscoveryResult result;
   result.type = type;
   SetLivoxLidarInfoChangeCallback(OnInfo, &result);
@@ -117,8 +117,18 @@ void ExerciseViewDiscovery(uint8_t type) {
       if (key == 0x002B) { ports = InfoResponse(0); ports[0] = 0x20; break; }
     }
   }
+  if (retry_bind) {
+    view_mode_test::FailNextBind(56401);
+    ReplyToLast(kCommandIDLidarGetInternalInfo, ports);
+    Require(view_mode_test::Commands().size() == before + 2 && result.calls == 0,
+            "failed IMU bind leaves the view device unconfigured");
+    Require(view_mode_test::SocketsAt(56301) == 0 && view_mode_test::SocketsAt(56401) == 0,
+            "failed view setup releases newly opened sockets");
+    Discovery(type);
+    Require(view_mode_test::Commands().size() == before + 3, "rediscovery requests ports again");
+  }
   ReplyToLast(kCommandIDLidarGetInternalInfo, ports);
-  Require(view_mode_test::Commands().size() == before + 3,
+  Require(view_mode_test::Commands().size() == before + 3 + unsigned(retry_bind),
           "view mode constructs device configuration command");
   Require(view_mode_test::SocketsAt(56301) == 1 &&
           view_mode_test::SocketsAt(56401) == 1,
@@ -127,14 +137,14 @@ void ExerciseViewDiscovery(uint8_t type) {
       std::vector<uint8_t>(sizeof(LivoxLidarAsyncControlResponse), 0));
   Require(result.calls == 1, "configuration ACK completes public callback once");
   Discovery(type);
-  Require(result.calls == 1 && view_mode_test::Commands().size() == before + 3,
+  Require(result.calls == 1 && view_mode_test::Commands().size() == before + 3 + unsigned(retry_bind),
           "configured discovery does not repeat commands or callback");
   SetLivoxLidarInfoChangeCallback(nullptr, nullptr);
 }
-void ViewSession(uint8_t type = kLivoxLidarTypeMid360) {
+void ViewSession(uint8_t type = kLivoxLidarTypeMid360, bool retry_bind = false) {
   view_mode_test::expected_master = true;
   Require(LivoxLidarSdkInit(nullptr, kHost), "no-JSON initialization succeeds");
-  ExerciseViewDiscovery(type);
+  ExerciseViewDiscovery(type, retry_bind);
   LivoxLidarSdkUninit();
 }
 void JsonSession(const char* path, bool master) {
@@ -366,7 +376,7 @@ int main(int argc, char** argv) {
   QueryCompletion(false);
   QueryCompletion(true);
   ExplicitImuRange();
-  ViewSession(kLivoxLidarTypeMid360s);
+  ViewSession(kLivoxLidarTypeMid360s, true);
   ViewSession();
   const auto first_config = DeviceManager::GetInstance().sdk_framework_cfg_ptr_;
   ViewSession();

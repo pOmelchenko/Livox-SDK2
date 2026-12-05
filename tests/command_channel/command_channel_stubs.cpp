@@ -15,6 +15,9 @@ bool is_console_log_enable = false;
 namespace channel_test {
 std::map<int, Socket> sockets;
 bool fail_multicast = false;
+std::string fail_bind_host;
+std::function<void()> on_delegate;
+unsigned registered_devices = 0;
 }
 namespace livox { namespace lidar {
 // Record socket creation, delegate ownership and cleanup without network I/O.
@@ -22,7 +25,8 @@ namespace util {
 socket_t CreateSocket(uint16_t port, bool, bool, bool, const std::string host,
                       const std::string group) {
   if (channel_test::fail_multicast && !group.empty()) return -1;
-  const int fd = 10 + static_cast<int>(channel_test::sockets.size());
+  if (!channel_test::fail_bind_host.empty() && host == channel_test::fail_bind_host) return -1;
+  const int fd = static_cast<int>(channel_test::sockets.size());
   channel_test::sockets.emplace(fd, channel_test::Socket{port, host, group, nullptr, 0, 0});
   return fd;
 }
@@ -37,7 +41,10 @@ void IOThread::Stop() {}
 bool IOThread::IsCurrentThread() const { return false; }
 void IOThread::ThreadFunc() { std::abort(); }
 bool IOThread::Init(bool, bool) { loop_ = std::make_shared<IOLoop>(false, false); return true; }
-void IOLoop::AddDelegate(socket_t fd, IOLoopDelegate*, void*) { channel_test::sockets.at(fd).loop = this; }
+void IOLoop::AddDelegate(socket_t fd, IOLoopDelegate*, void*) {
+  channel_test::sockets.at(fd).loop = this;
+  if (channel_test::on_delegate) channel_test::on_delegate();
+}
 void IOLoop::RemoveDelegate(socket_t fd, IOLoopDelegate*) { ++channel_test::sockets.at(fd).removed; }
 
 // Unrelated command, data and logging paths must not be reached by channel creation.
@@ -48,7 +55,10 @@ bool GeneralCommandHandler::Init(const std::string&, bool, DeviceManager*) { std
 bool GeneralCommandHandler::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>&, DeviceManager*) { std::abort(); }
 void GeneralCommandHandler::CommandsHandle(TimePoint) { std::abort(); }
 void GeneralCommandHandler::UpdateLidarCfg(const ViewLidarIpInfo&) { std::abort(); }
-void GeneralCommandHandler::CreateCommandHandler(uint8_t) { std::abort(); }
+void GeneralCommandHandler::CreateCommandHandler(uint8_t) {}
+void GeneralCommandHandler::AddDetectedLidar(uint32_t, const LivoxLidarCfg&) {
+  ++channel_test::registered_devices;
+}
 void GeneralCommandHandler::LivoxLidarInfoChange(uint32_t) { std::abort(); }
 void GeneralCommandHandler::Handler(uint8_t, uint32_t, uint16_t, uint8_t*, uint32_t) { std::abort(); }
 void GeneralCommandHandler::Handler(uint32_t, uint16_t, uint8_t*, uint32_t) { std::abort(); }
