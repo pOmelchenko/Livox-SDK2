@@ -26,6 +26,22 @@ template<class T> T Option(int fd, int level, int option) {
           "getsockopt returns effective kernel option");
   return result;
 }
+unsigned BoundInterface(int fd) {
+#ifdef __APPLE__
+  return Option<unsigned>(fd, IPPROTO_IP, IP_BOUND_IF);
+#else
+  char name[IF_NAMESIZE] = {};
+  socklen_t size = sizeof(name);
+  Require(getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, name, &size) == 0,
+          "getsockopt returns effective bound device");
+  if (size == 0) {
+    return 0;
+  }
+  const unsigned index = if_nametoindex(name);
+  Require(index != 0, "resolve bound device index");
+  return index;
+#endif
+}
 sockaddr_in Address(int fd) {
   sockaddr_in address = {}; socklen_t size = sizeof(address);
   Require(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0,
@@ -67,28 +83,31 @@ int NativeSetSockOpt(int fd, int level, int option, const void* value, socklen_t
 int main() {
   const unsigned index = LoopbackIndex();
   Socket receiver(CreateSocket(0, true, true, true, "127.0.0.1"));
-  Require(Option<unsigned>(receiver.fd, IPPROTO_IP, IP_BOUND_IF) == index,
-          "production socket is bound to selected interface in Darwin");
+  Require(BoundInterface(receiver.fd) == index, "production socket selects the loopback interface");
   Require(Address(receiver.fd).sin_addr.s_addr == inet_addr("127.0.0.1") &&
           (fcntl(receiver.fd, F_GETFL) & O_NONBLOCK), "local bind and nonblocking mode retained");
   Require(Option<int>(receiver.fd, SOL_SOCKET, SO_REUSEADDR) != 0 &&
-          Option<int>(receiver.fd, SOL_SOCKET, SO_REUSEPORT) != 0 &&
           Option<int>(receiver.fd, SOL_SOCKET, SO_BROADCAST) != 0, "reuse and broadcast options retained");
+#ifdef __APPLE__
+  Require(Option<int>(receiver.fd, SOL_SOCKET, SO_REUSEPORT) != 0, "port reuse option retained");
+  const in_addr_t broadcast_address = htonl(INADDR_ANY);
+#else
+  Require(Option<int>(receiver.fd, SOL_SOCKET, SO_REUSEPORT) == 0, "port reuse option remains disabled");
+  const in_addr_t broadcast_address = htonl(INADDR_BROADCAST);
+#endif
   const uint16_t port = ntohs(Address(receiver.fd).sin_port);
   for (const std::string host : {"", "0.0.0.0", "255.255.255.255"}) {
     Socket unscoped(CreateSocket(port, true, true, true, host));
-    Require(Option<unsigned>(unscoped.fd, IPPROTO_IP, IP_BOUND_IF) == 0 &&
-            Address(unscoped.fd).sin_addr.s_addr == htonl(INADDR_ANY),
-            "wildcard/broadcast receiver shares port without scoping (#2)");
+    const in_addr_t expected = host == "255.255.255.255" ? broadcast_address : htonl(INADDR_ANY);
+    Require(BoundInterface(unscoped.fd) == 0 && Address(unscoped.fd).sin_addr.s_addr == expected,
+            "wildcard or broadcast receiver shares port without scoping");
   }
   Socket sender(CreateSocket(0, false, false, false, "127.0.0.1"));
-  Require(Option<unsigned>(sender.fd, IPPROTO_IP, IP_BOUND_IF) == index,
-          "non-reusable sender is also scoped");
+  Require(BoundInterface(sender.fd) == index, "non-reusable sender is also scoped");
   Delivery(sender.fd, receiver.fd, "127.0.0.1");
   const char* group = "239.255.0.1";
   Socket multicast(CreateSocket(port, true, true, true, "127.0.0.1", group));
-  Require(Option<unsigned>(multicast.fd, IPPROTO_IP, IP_BOUND_IF) == index,
-          "multicast receiver uses host interface, not group address");
+  Require(BoundInterface(multicast.fd) == index, "multicast receiver uses the configured host interface");
   in_addr loopback = {}; loopback.s_addr = inet_addr("127.0.0.1");
   unsigned char ttl = 0, loop = 1;
   Require(setsockopt(sender.fd, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback)) == 0 &&
@@ -98,5 +117,5 @@ int main() {
   Delivery(sender.fd, multicast.fd, group);
   Require(CreateSocket(0, false, true, false, "127.0.0.1", "127.0.0.1") == -1,
           "invalid multicast membership fails");
-  std::cout << "Darwin interface binding, port reuse, unicast and multicast passed\n";
+  std::cout << "Native interface binding, port reuse, unicast and multicast passed\n";
 }

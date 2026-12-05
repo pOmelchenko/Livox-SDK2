@@ -16,7 +16,18 @@ target_include_directories(livox_network_interface_tests PRIVATE
 add_test(NAME livox_network_interface_tests COMMAND livox_network_interface_tests)
 set_tests_properties(livox_network_interface_tests PROPERTIES LABELS downstream_regression)
 
-if(APPLE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(livox_network_linux_interface_tests
+    network_interface_tests.cpp "${CMAKE_CURRENT_BINARY_DIR}/network_faults.cpp")
+  target_compile_features(livox_network_linux_interface_tests PRIVATE cxx_std_11)
+  target_compile_definitions(livox_network_linux_interface_tests PRIVATE LIVOX_NETWORK_TEST_LINUX)
+  target_include_directories(livox_network_linux_interface_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${LIVOX_SDK_SOURCE_DIR}/sdk_core")
+  add_test(NAME livox_network_linux_interface_tests COMMAND livox_network_linux_interface_tests)
+  set_tests_properties(livox_network_linux_interface_tests PROPERTIES LABELS downstream_regression)
+endif()
+
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   configure_file(network_native.cpp.in network_native.cpp @ONLY)
   add_executable(livox_network_native_tests
     network_native_tests.cpp "${CMAKE_CURRENT_BINARY_DIR}/network_native.cpp")

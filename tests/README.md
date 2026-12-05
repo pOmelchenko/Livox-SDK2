@@ -87,21 +87,24 @@ support and does not qualify firmware or physical devices.
 
 ## Network interface regressions
 
-`network/` compiles the production Unix socket helper. On Unix, deterministic
-syscall doubles exercise its Apple branch: exact local-address matching across
-mixed interface entries, wildcard/broadcast exceptions, retained bind/reuse and
-multicast settings, and enumeration/index/socket-option failures. They check
-interface-list cleanup and socket closure, including descriptor zero. Running
-this branch on Linux is a source-level simulation, not Darwin qualification.
+`network/` compiles the production Unix socket helper. Deterministic syscall
+doubles exercise its Apple branch on Unix and its Linux branch on native Linux.
+They check exact local-address matching across mixed interface entries,
+wildcard and broadcast behavior, retained bind, reuse, and multicast settings,
+and enumeration and socket-option failures. The Apple branch also checks index
+lookup failures. Both check list cleanup and socket closure, including
+descriptor zero. The Apple tests on Linux exercise source-level behavior.
 
-On macOS, the common suite additionally runs `livox_network_native_tests` with
-real sockets. It reads the effective `IP_BOUND_IF`, checks the existing broadcast
-wildcard and shared-port behavior, and delivers unicast/multicast packets over
-loopback at ephemeral ports with multicast TTL zero. Only the inherited 200 MiB
+On macOS and native Linux, the common suite additionally runs
+`livox_network_native_tests` with real sockets. It reads the effective
+`IP_BOUND_IF` or `SO_BINDTODEVICE`, checks shared-port and broadcast behavior,
+and delivers unicast and multicast packets over loopback at ephemeral ports
+with multicast TTL zero. The Linux environment must allow `SO_BINDTODEVICE`
+on a fresh UDP socket. Only the inherited 200 MiB
 `SO_RCVBUF` request is capped to 64 KiB by the test adapter to avoid dependence
 on host buffer limits; all other socket operations reach the kernel. Production
-buffer sizing is unchanged. These tests do not establish physical routing with
-overlapping Wi-Fi/Ethernet subnets; use the
+buffer sizing is unchanged. Physical routing with overlapping Wi-Fi and
+Ethernet subnets requires separate device verification. See the
 [macOS device procedure](../docs/sdk/macos-network-interface.md).
 
 Configure the focused suite with `cmake -S tests/network -B build/network`.

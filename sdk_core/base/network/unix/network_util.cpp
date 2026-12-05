@@ -25,6 +25,7 @@
 #include "base/network/network_util.h"
 #include <errno.h>
 #include <ifaddrs.h>
+#include <memory>
 #include <string>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -38,10 +39,33 @@ namespace livox {
 namespace lidar {
 namespace util {
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 namespace {
+bool BindToInterface(int sock, const char* name, const std::string& netif) {
+#ifdef __APPLE__
+  errno = 0;
+  const unsigned int index = if_nametoindex(name);
+  if (index == 0) {
+    printf("resolve interface for %s failed: %s\n", netif.c_str(),
+           strerror(errno ? errno : ENXIO));
+    return false;
+  }
+  if (setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index)) != 0) {
+    printf("IP_BOUND_IF for %s failed: %s\n", netif.c_str(), strerror(errno));
+    return false;
+  }
+#else
+  if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, name, strlen(name) + 1) != 0) {
+    printf("SO_BINDTODEVICE for %s (%s) failed: %s\n",
+           netif.c_str(), name, strerror(errno));
+    return false;
+  }
+#endif
+  return true;
+}
+
 bool BindToLocalInterface(int sock, const std::string& netif) {
-  // Broadcast receive sockets intentionally bind to ANY on Apple (#2).
+  // Wildcard and limited-broadcast receivers are shared across interfaces.
   if (netif.empty() || netif == "255.255.255.255") {
     return true;
   }
@@ -59,34 +83,19 @@ bool BindToLocalInterface(int sock, const std::string& netif) {
     printf("getifaddrs for %s failed: %s\n", netif.c_str(), strerror(errno));
     return false;
   }
-  unsigned int index = 0;
-  int lookup_error = EADDRNOTAVAIL;
+  const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> list(interfaces, freeifaddrs);
   for (const struct ifaddrs* entry = interfaces; entry; entry = entry->ifa_next) {
     if (!entry->ifa_addr || !entry->ifa_name || entry->ifa_addr->sa_family != AF_INET) {
       continue;
     }
     const auto* address = reinterpret_cast<const struct sockaddr_in*>(entry->ifa_addr);
     if (address->sin_addr.s_addr == local_ip) {
-      errno = 0;
-      index = if_nametoindex(entry->ifa_name);
-      lookup_error = errno ? errno : ENXIO;
-      break;
+      // Binding an IPv4 address alone still leaves interface selection to routing.
+      return BindToInterface(sock, entry->ifa_name, netif);
     }
   }
-  if (interfaces) {
-    freeifaddrs(interfaces);
-  }
-  if (index == 0) {
-    printf("resolve interface for %s failed: %s\n", netif.c_str(), strerror(lookup_error));
-    return false;
-  }
-  // Binding the local address alone does not select the egress interface on
-  // macOS when wired and wireless networks overlap (#53).
-  if (setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index)) != 0) {
-    printf("IP_BOUND_IF for %s failed: %s\n", netif.c_str(), strerror(errno));
-    return false;
-  }
-  return true;
+  printf("resolve interface for %s failed: %s\n", netif.c_str(), strerror(EADDRNOTAVAIL));
+  return false;
 }
 }  // namespace
 #endif
@@ -138,7 +147,7 @@ socket_t CreateSocket(uint16_t port, bool nonblock, bool reuse_port, bool is_bro
 	  return -1;
   }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
   if (!BindToLocalInterface(sock, netif)) {
     close(sock);
     return -1;

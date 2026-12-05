@@ -1,8 +1,8 @@
 #include "network_test_support.h"
 
-// Exercise the Apple source branch with deterministic syscall failures on Unix.
-// This is not a Darwin ABI/runtime test; network_native is the macOS gate.
-#ifndef __APPLE__
+// Exercise the Apple or Linux source branch with deterministic syscall failures.
+// The native test checks the actual socket options on the host kernel.
+#if !defined(__APPLE__) && !defined(LIVOX_NETWORK_TEST_LINUX)
 #define __APPLE__ 1
 #endif
 #define socket TestSocket

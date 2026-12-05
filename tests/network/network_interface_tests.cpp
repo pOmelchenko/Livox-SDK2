@@ -21,6 +21,20 @@ unsigned enumerations, frees, lookups, closes, binds;
 bool enumeration_failure, missing_address, index_failure, bind_failure;
 int failing_option, descriptor;
 
+#ifdef LIVOX_NETWORK_TEST_LINUX
+constexpr int kScopeLevel = SOL_SOCKET;
+constexpr int kScopeOption = SO_BINDTODEVICE;
+constexpr const char* kScopeName = "SO_BINDTODEVICE";
+constexpr unsigned kExpectedLookups = 0;
+const in_addr_t kBroadcastBindAddress = htonl(INADDR_BROADCAST);
+#else
+constexpr int kScopeLevel = IPPROTO_IP;
+constexpr int kScopeOption = IP_BOUND_IF;
+constexpr const char* kScopeName = "IP_BOUND_IF";
+constexpr unsigned kExpectedLookups = 1;
+const in_addr_t kBroadcastBindAddress = htonl(INADDR_ANY);
+#endif
+
 void Reset() {
   options.clear(); events.clear(); diagnostic.clear();
   enumerations = frees = lookups = closes = binds = 0;
@@ -85,7 +99,7 @@ int TestSetSockOpt(int fd, int level, int name, const void* value, socklen_t len
   Require(fd == descriptor, "option targets owned socket");
   const auto* data = static_cast<const unsigned char*>(value);
   options.push_back({level, name, {data, data + length}});
-  if (level == IPPROTO_IP && name == IP_BOUND_IF) events.push_back("scope");
+  if (level == kScopeLevel && name == kScopeOption) events.push_back("scope");
   if (name == failing_option) { errno = ENOPROTOOPT; return -1; }
   return 0;
 }
@@ -114,14 +128,23 @@ int main() {
     Reset();
     Require(CreateSocket(56101, true, true, true, "192.0.2.1", group) == descriptor,
             "explicit local address creates a socket");
-    Require(Value<unsigned>(IPPROTO_IP, IP_BOUND_IF) == 7, "socket selects the matching interface");
-    Require(enumerations == 1 && lookups == 1 && frees == 1 && closes == 0,
+#ifdef LIVOX_NETWORK_TEST_LINUX
+    const auto* scope = Find(kScopeLevel, kScopeOption);
+    const std::string wired_name("wired-test", sizeof("wired-test"));
+    Require(scope && scope->value == std::vector<unsigned char>(wired_name.begin(), wired_name.end()),
+            "socket selects the matching interface by name");
+    Require(!Find(SOL_SOCKET, SO_REUSEPORT), "Linux reuse port option remains disabled");
+#else
+    Require(Value<unsigned>(kScopeLevel, kScopeOption) == 7, "socket selects the matching interface");
+    Require(Value<int>(SOL_SOCKET, SO_REUSEPORT) == 1, "Apple reuse port option is retained");
+#endif
+    Require(enumerations == 1 && lookups == kExpectedLookups && frees == 1 && closes == 0,
             "success releases interface list but leaves socket open");
     Require(binds == 1 && bound.sin_family == AF_INET && ntohs(bound.sin_port) == 56101 &&
             bound.sin_addr.s_addr == inet_addr(group.empty() ? "192.0.2.1" : group.c_str()),
             "unicast or multicast bind address and port retained");
-    Require(Value<int>(SOL_SOCKET, SO_REUSEADDR) == 1 && Value<int>(SOL_SOCKET, SO_REUSEPORT) == 1 &&
-            Value<int>(SOL_SOCKET, SO_BROADCAST) == 1, "Apple reuse and broadcast options retained");
+    Require(Value<int>(SOL_SOCKET, SO_REUSEADDR) == 1 &&
+            Value<int>(SOL_SOCKET, SO_BROADCAST) == 1, "reuse and broadcast options retained");
     Require(events == std::vector<std::string>({"scope", "bind"}), "scope applied before binding");
     if (!group.empty()) {
       const auto membership = Value<ip_mreq>(IPPROTO_IP, IP_ADD_MEMBERSHIP);
@@ -132,9 +155,10 @@ int main() {
   for (const std::string host : {"", "0.0.0.0", "255.255.255.255"}) {
     Reset();
     Require(CreateSocket(0, false, true, true, host) == descriptor, "unscoped receive socket succeeds");
-    Require(enumerations == 0 && lookups == 0 && frees == 0 && !Find(IPPROTO_IP, IP_BOUND_IF),
+    Require(enumerations == 0 && lookups == 0 && frees == 0 && !Find(kScopeLevel, kScopeOption),
             "wildcard and broadcast receivers do not select an interface");
-    Require(bound.sin_addr.s_addr == htonl(INADDR_ANY), "Apple broadcast receive bind stays wildcard");
+    const in_addr_t expected = host == "255.255.255.255" ? kBroadcastBindAddress : htonl(INADDR_ANY);
+    Require(bound.sin_addr.s_addr == expected, "wildcard and broadcast bind address is retained");
   }
   Reset();
   Require(CreateSocket(0, false, false, false, "192.0.2.1") == descriptor &&
@@ -154,13 +178,15 @@ int main() {
     Reset(); descriptor = fd; missing_address = true;
     Require(CreateSocket(0, false, false, false, "192.0.2.1") == -1, "missing local address rejects socket");
     Failed("interface");
+#ifndef LIVOX_NETWORK_TEST_LINUX
     Reset(); descriptor = fd; index_failure = true;
     Require(CreateSocket(0, false, false, false, "192.0.2.1") == -1, "unavailable interface rejects socket");
     Failed("interface");
     Require(diagnostic.find(strerror(ENXIO)) != std::string::npos, "lookup error is reported");
-    Reset(); descriptor = fd; failing_option = IP_BOUND_IF;
+#endif
+    Reset(); descriptor = fd; failing_option = kScopeOption;
     Require(CreateSocket(0, false, false, false, "192.0.2.1") == -1, "scope failure rejects socket");
-    Failed("IP_BOUND_IF");
+    Failed(kScopeName);
     Require(binds == 0 && diagnostic.find(strerror(ENOPROTOOPT)) != std::string::npos,
             "failed scoping cannot fall back to an unscoped bind");
     Reset(); descriptor = fd; failing_option = IP_ADD_MEMBERSHIP;
@@ -170,5 +196,5 @@ int main() {
     Require(CreateSocket(0, false, false, false, "192.0.2.1") == -1 &&
             closes == 1 && frees == 1, "bind failure closes scoped socket");
   }
-  std::cout << "Apple interface selection and failure cleanup passed\n";
+  std::cout << kScopeName << " interface selection and failure cleanup passed\n";
 }
