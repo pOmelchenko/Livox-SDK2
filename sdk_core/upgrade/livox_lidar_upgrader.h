@@ -25,11 +25,13 @@
 #ifndef LIVOX_LIDAR_UPGRADER_H_
 #define LIVOX_LIDAR_UPGRADER_H_
 
+#include <condition_variable>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <memory>
+#include <mutex>
 #include <thread>
-#include <functional>
 
 #include "firmware.h"
 #include "../comm/define.h"
@@ -46,6 +48,8 @@ class LivoxLidarUpgrader {
 
   LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle);
   ~LivoxLidarUpgrader();
+  LivoxLidarUpgrader(const LivoxLidarUpgrader&) = delete;
+  LivoxLidarUpgrader& operator=(const LivoxLidarUpgrader&) = delete;
 
   void AddUpgradeProgressObserver(UpgradeProgressCallback observer);
   bool StartUpgradeLivoxLidar();
@@ -70,10 +74,24 @@ class LivoxLidarUpgrader {
   int32_t LivoxLidarFsmStateChange(LivoxLidarFsmEvent event);
   void FsmEventHandler(LivoxLidarFsmEvent event, uint8_t progress);
 
-  bool IsUpgradeComplete() { return (fsm_state_ == kLivoxLidarUpgradeIdle); }
-  bool IsUpgradeError() { return (fsm_state_ == kLivoxLidarUpgradeTimeout) || (fsm_state_ == kLivoxLidarUpgradeErr); }
+  bool IsUpgradeComplete();
+  bool IsUpgradeError();
 
  private:
+  struct CallbackContext;
+  class CallbackOperationGuard;
+
+  enum CompletionState {
+    kUpgradeNotStarted,
+    kUpgradeRunning,
+    kUpgradeSucceeded,
+    kUpgradeFailed
+  };
+
+  void WaitForUpgradeCompletion();
+  void PublishTerminalState(uint32_t fsm_state);
+  void StopCallbacks();
+
   const Firmware& firmware_;
   uint32_t read_offset_;
   uint32_t read_length_;
@@ -86,7 +104,10 @@ class LivoxLidarUpgrader {
   uint32_t try_count_;
   std::shared_ptr<std::thread> upgrade_thread_;
   UpgradeProgressCallback observer_;
-
+  std::mutex completion_mutex_;
+  std::condition_variable completion_cv_;
+  CompletionState completion_state_;
+  std::shared_ptr<CallbackContext> callback_context_;
 };
 
 } // namespace comm

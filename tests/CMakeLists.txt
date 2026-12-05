@@ -48,5 +48,6 @@ if(LIVOX_SDK_TEST_SUITE STREQUAL "all" OR
   add_subdirectory(configuration)
   add_subdirectory(view_mode)
   add_subdirectory(callback_lifecycle)
+  add_subdirectory(upgrade_lifecycle)
   add_subdirectory(gprmc)
 endif()

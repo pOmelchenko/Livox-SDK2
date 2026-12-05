@@ -89,7 +89,13 @@ class FunctionStatusCallback : public CommandCallback {
   typedef void (*Fn)(livox_status status, uint32_t handle, T *data, void *client_data);
 
  public:
-  FunctionStatusCallback(Fn func, void *client_data) : func_(func), client_data_(client_data) {}
+  FunctionStatusCallback(Fn func, void *client_data)
+      : func_(func), client_data_(client_data) {}
+  FunctionStatusCallback(Fn func, void *client_data,
+                         const std::shared_ptr<void>& client_data_owner)
+      : func_(func),
+        client_data_(client_data),
+        client_data_owner_(client_data_owner) {}
   void operator()(livox_status status, uint32_t handle, void *data) {
     if (func_) {
       (*func_)(status, handle, static_cast<T *>(data), client_data_);
@@ -99,6 +105,7 @@ class FunctionStatusCallback : public CommandCallback {
  private:
   Fn func_;
   void *client_data_;
+  std::shared_ptr<void> client_data_owner_;
 };
 
 template <>
@@ -108,6 +115,11 @@ class FunctionStatusCallback<uint8_t> : public CommandCallback {
 
  public:
   FunctionStatusCallback(Fn func, void *client_data) : func_(func), client_data_(client_data) {}
+  FunctionStatusCallback(Fn func, void *client_data,
+                         const std::shared_ptr<void>& client_data_owner)
+      : func_(func),
+        client_data_(client_data),
+        client_data_owner_(client_data_owner) {}
   void operator()(livox_status status, uint32_t handle, void *data) {
     if (func_) {
       if (data == NULL) {
@@ -121,11 +133,21 @@ class FunctionStatusCallback<uint8_t> : public CommandCallback {
  private:
   Fn func_;
   void *client_data_;
+  std::shared_ptr<void> client_data_owner_;
 };
 
 template <class T>
 std::shared_ptr<CommandCallback> MakeCommandCallback(typename FunctionStatusCallback<T>::Fn func, void *client_data) {
   std::shared_ptr<CommandCallback> cb(new FunctionStatusCallback<T>(func, client_data));
+  return cb;
+}
+
+template <class T>
+std::shared_ptr<CommandCallback> MakeCommandCallback(
+    typename FunctionStatusCallback<T>::Fn func, void *client_data,
+    const std::shared_ptr<void>& client_data_owner) {
+  std::shared_ptr<CommandCallback> cb(
+      new FunctionStatusCallback<T>(func, client_data, client_data_owner));
   return cb;
 }
 
