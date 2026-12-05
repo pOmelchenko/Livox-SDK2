@@ -49,8 +49,8 @@ DeviceManager::DeviceManager()
       lidars_cfg_ptr_(nullptr),
       custom_lidars_cfg_ptr_(nullptr),
       lidar_logger_cfg_ptr_(nullptr),
-      detection_socket_(0),
-      detection_broadcast_socket_(0),
+      detection_socket_(-1),
+      detection_broadcast_socket_(-1),
       cmd_io_thread_(nullptr),
       data_io_thread_(nullptr),
       detection_io_thread_(nullptr),
@@ -109,6 +109,11 @@ bool DeviceManager::Init(const std::string& host_ip, const LivoxLidarLoggerCfgIn
 
   if (!CreateDetectionChannel()) {
     LOG_ERROR("Create detection channel failed.");
+    return false;
+  }
+
+  if (!StartIOThreads()) {
+    LOG_ERROR("Start IO threads failed.");
     return false;
   }
 
@@ -174,6 +179,11 @@ bool DeviceManager::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& lidars_cfg
     return false;
   }
 
+  if (!StartIOThreads()) {
+    LOG_ERROR("Start IO threads failed.");
+    return false;
+  }
+
   bool has_custom_lidars = false;
   {
     std::lock_guard<std::mutex> lock(routing_mutex_);
@@ -220,13 +230,18 @@ bool DeviceManager::CreateIOThread() {
   return true;
 }
 
+bool DeviceManager::StartIOThreads() {
+  // Registered sockets may receive immediately once the first loop starts.
+  return detection_io_thread_->Start() && cmd_io_thread_->Start() && data_io_thread_->Start();
+}
+
 bool DeviceManager::CreateDetectionIOThread() {
   detection_io_thread_ = std::make_shared<IOThread>();
   if (detection_io_thread_ == nullptr || !(detection_io_thread_->Init(true, false))) {
     LOG_ERROR("Create command io thread failed, thread_ptr is nullptr or thread init failed");
     return false;
   }
-  return detection_io_thread_->Start();
+  return true;
 }
 
 bool DeviceManager::CreateCommandIOThread() {
@@ -235,7 +250,7 @@ bool DeviceManager::CreateCommandIOThread() {
     LOG_ERROR("Create command io thread failed, thread_ptr is nullptr or thread init failed");
     return false;
   }
-  return cmd_io_thread_->Start();
+  return true;
 }
 
 bool DeviceManager::CreateDataIOThread() {
@@ -244,7 +259,7 @@ bool DeviceManager::CreateDataIOThread() {
     LOG_ERROR("Create command io thread failed, thread_ptr is nullptr or thread init failed");
     return false;
   }
-  return data_io_thread_->Start();
+  return true;
 }
 
 bool DeviceManager::CreateChannel() {
@@ -274,32 +289,37 @@ bool DeviceManager::CreateChannel() {
 }
 
 bool DeviceManager::CreateDetectionChannel() {
-#ifdef WIN32
-#else
-  detection_broadcast_socket_ = util::CreateSocket(kDetectionPort, true, true, true, "255.255.255.255", "");
-  if (detection_broadcast_socket_ < 0) {
+#ifndef WIN32
+  const socket_t broadcast = util::CreateSocket(kDetectionPort, true, true, true, "255.255.255.255", "");
+  if (broadcast < 0) {
     LOG_ERROR("Create detection broadcast socket failed.");
     return false;
   }
-  detection_io_thread_->GetLoop().lock()->AddDelegate(detection_broadcast_socket_, this, nullptr);
 #endif
-
-  std::string key = detection_host_ip_ + ":" + std::to_string(kDetectionPort);
-  detection_socket_ = util::CreateSocket(kDetectionPort, true, true, true, detection_host_ip_, "");
-  if (detection_socket_ < 0) {
+  const socket_t fallback = util::CreateSocket(kDetectionPort, true, true, true, detection_host_ip_, "");
+  if (fallback < 0) {
+#ifndef WIN32
+    util::CloseSock(broadcast);
+#endif
     LOG_ERROR("Create detection socket failed.");
     return false;
   }
-  detection_io_thread_->GetLoop().lock()->AddDelegate(detection_socket_, this, nullptr);
 
+  const std::string key = detection_host_ip_ + ":" + std::to_string(kDetectionPort);
   {
     std::lock_guard<std::mutex> lock(routing_mutex_);
-    channel_info_[key] = detection_socket_;
-    if (custom_command_channel_.find(key) == custom_command_channel_.end()) {
-      custom_command_channel_[key] = detection_socket_;
-    }
+    detection_socket_ = fallback;
+#ifndef WIN32
+    detection_broadcast_socket_ = broadcast;
+#endif
+    channel_info_[key] = fallback;
+    custom_command_channel_.emplace(key, fallback);
   }
-
+  auto loop = detection_io_thread_->GetLoop().lock();
+  loop->AddDelegate(fallback, this, nullptr);
+#ifndef WIN32
+  loop->AddDelegate(broadcast, this, nullptr);
+#endif
   return true;
 }
 
@@ -355,18 +375,20 @@ bool DeviceManager::CreateCommandChannel(const uint8_t dev_type, const HostNetIn
     }
   }
 
-#ifdef WIN32
-#else
+#ifndef WIN32
   if (dev_type == kLivoxLidarTypeMid360 || dev_type == kLivoxLidarTypeMid360s || dev_type == kLivoxLidarTypeAvia2 || dev_type == kLivoxLidarTypeMid360l) {
-    socket_t broadcast_socket = util::CreateSocket(host_net_info.push_msg_port, true, true, true, "255.255.255.255", "");
-    if (broadcast_socket < 0) {
-      LOG_ERROR("Create broadcast socket failed.");
-      return false;
-    }
-    {
-      std::lock_guard<std::mutex> lock(routing_mutex_);
-      vec_broadcast_socket_.push_back(broadcast_socket);
-      cmd_io_thread_->GetLoop().lock()->AddDelegate(broadcast_socket, this, nullptr);
+    const std::string key = "broadcast:" + std::to_string(host_net_info.push_msg_port);
+    std::lock_guard<std::mutex> lock(routing_mutex_);
+    if (channel_info_.count(key) == 0) {
+      const socket_t sock = util::CreateSocket(host_net_info.push_msg_port, true, true, true, "255.255.255.255", "");
+      if (sock < 0) {
+        LOG_ERROR("Create broadcast socket failed.");
+        return false;
+      }
+      channel_info_[key] = sock;
+      socket_vec_.push_back(sock);
+      command_channel_.insert(sock);
+      cmd_io_thread_->GetLoop().lock()->AddDelegate(sock, this, nullptr);
     }
   }
 #endif
@@ -511,7 +533,10 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
 
   struct in_addr tmp_addr;
   tmp_addr.s_addr = handle;
-  std::string lidar_ip = inet_ntoa(tmp_addr);
+  char lidar_ip[INET_ADDRSTRLEN];
+  if (!inet_ntop(AF_INET, &tmp_addr, lidar_ip, sizeof(lidar_ip))) {
+    return;
+  }
 
   if (lidar_ip == detection_host_ip_) {
     return;
@@ -528,7 +553,7 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
   if (is_view_) {
     std::shared_ptr<ViewLidarIpInfo> view_lidar_info_ptr = nullptr;
     {
-      std::lock_guard<std::mutex> lock(view_lidars_info_mutex_);
+      std::lock_guard<std::mutex> lock(view_device_mutex_);
       if (view_lidars_info_.find(handle) != view_lidars_info_.end()) {
         view_lidar_info_ptr = view_lidars_info_[handle];
       }
@@ -589,47 +614,35 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
       detail::DetectionDataStatus::kAccepted) {
     return;
   }
-  DetectionData* detection_data = &parsed_detection.data;
+  AddDetectedRoute(handle, parsed_detection.data.dev_type, lidar_ip);
+}
 
+void DeviceManager::AddDetectedRoute(uint32_t handle, uint8_t dev_type, const std::string& lidar_ip) {
+  std::lock_guard<std::mutex> setup_lock(discovery_setup_mutex_);
   LivoxLidarCfg lidar_cfg = {};
   {
     std::lock_guard<std::mutex> lock(routing_mutex_);
-    const auto type_lidar_cfg = type_lidars_cfg_map_.find(detection_data->dev_type);
-    if (type_lidar_cfg == type_lidars_cfg_map_.end()) {
+    if (custom_lidars_cfg_map_.count(handle)) {
       return;
     }
-    lidar_cfg = type_lidar_cfg->second;
-  }
-
-  struct in_addr binary_ip;
-  binary_ip.s_addr = handle;
-  lidar_cfg.lidar_net_info.lidar_ipaddr = inet_ntoa(binary_ip);
-
-  {
-    std::lock_guard<std::mutex> lock(routing_mutex_);
-    const auto inserted = custom_lidars_cfg_map_.insert(std::make_pair(handle, lidar_cfg));
-    if (!inserted.second) {
+    const auto type_cfg = type_lidars_cfg_map_.find(dev_type);
+    if (type_cfg == type_lidars_cfg_map_.end()) {
       return;
     }
-    custom_lidars_cfg_ptr_->push_back(lidar_cfg);
+    lidar_cfg = type_cfg->second;
   }
-
-  std::shared_ptr<std::vector<LivoxLidarCfg>> detected_lidar_cfgs(
-      new std::vector<LivoxLidarCfg>(1, lidar_cfg));
-  GeneralCommandHandler::GetInstance().Init(detected_lidar_cfgs, this);
-  GeneralCommandHandler::GetInstance().CreateCommandHandler(detection_data->dev_type);
-
-  const HostNetInfo& host_net_info = lidar_cfg.host_net_info;
-  if (!CreateDataChannel(host_net_info)) {
-    LOG_ERROR("Create data channel failed.");
+  lidar_cfg.lidar_net_info.lidar_ipaddr = lidar_ip;
+  if (!CreateDataChannel(lidar_cfg.host_net_info) ||
+      !CreateCommandChannel(dev_type, lidar_cfg.host_net_info)) {
     return;
   }
 
-  if (!CreateCommandChannel(lidar_cfg.device_type, host_net_info)) {
-    LOG_ERROR("Create command channel failed.");
-    return;
-  }
-  return;
+  auto& commands = GeneralCommandHandler::GetInstance();
+  commands.AddDetectedLidar(handle, lidar_cfg);
+  commands.CreateCommandHandler(dev_type);
+  std::lock_guard<std::mutex> lock(routing_mutex_);
+  custom_lidars_cfg_map_.emplace(handle, lidar_cfg);
+  custom_lidars_cfg_ptr_->push_back(lidar_cfg);
 }
 
 void DeviceManager::HandleDetectionData(uint32_t handle, DetectionData* detection_data, bool is_get_loader_mode, bool is_load_mode) {
@@ -662,7 +675,7 @@ void DeviceManager::HandleDetectionData(uint32_t handle, DetectionData* detectio
       if (!view_lidar_cfg_set) {
         std::shared_ptr<ViewLidarIpInfo> view_lidar_info_ptr = nullptr;
         {
-          std::lock_guard<std::mutex> lock(view_lidars_info_mutex_);
+          std::lock_guard<std::mutex> lock(view_device_mutex_);
           const auto view_lidar_info = view_lidars_info_.find(handle);
           if (view_lidar_info != view_lidars_info_.end()) {
             view_lidar_info_ptr = view_lidar_info->second;
@@ -732,6 +745,7 @@ void DeviceManager::AddViewLidar(const uint32_t handle, LivoxLidarDiagInternalIn
     return;
   }
 
+  std::unique_lock<std::mutex> setup_lock(discovery_setup_mutex_);
   uint8_t dev_type = 0;
   uint16_t cmd_port = 0;
   {
@@ -788,56 +802,48 @@ void DeviceManager::AddViewLidar(const uint32_t handle, LivoxLidarDiagInternalIn
     view_lidar_info_ptr->lidar_imu_data_port = kMid360lLidarImuDataPort;
   }
 
-  {
-    std::lock_guard<std::mutex> lock(view_lidars_info_mutex_);
-    const auto inserted = view_lidars_info_.insert(
-        std::make_pair(handle, view_lidar_info_ptr));
-    if (!inserted.second) {
-      return;
-    }
+  if (!CreateViewDataChannel(*view_lidar_info_ptr)) {
+    return;
   }
-
-  CreateViewDataChannel(*view_lidar_info_ptr);
   {
     std::lock_guard<std::mutex> lock(view_device_mutex_);
-    const auto view_device = view_devices_.find(handle);
-    if (view_device == view_devices_.end()) {
+    const auto device = view_devices_.find(handle);
+    if (device == view_devices_.end()) {
       return;
     }
-    view_device->second.is_get.store(true);
+    view_lidars_info_.emplace(handle, view_lidar_info_ptr);
+    device->second.is_get.store(true);
   }
+  setup_lock.unlock();
   GeneralCommandHandler::GetInstance().UpdateLidarCfg(*view_lidar_info_ptr);
 }
 
-void DeviceManager::CreateViewDataChannel(const ViewLidarIpInfo& view_lidar_info) {
+bool DeviceManager::CreateViewDataChannel(const ViewLidarIpInfo& info) {
   std::lock_guard<std::mutex> lock(routing_mutex_);
-  std::string point_key = view_lidar_info.host_ip + ":" + std::to_string(view_lidar_info.host_point_port);
-  if (channel_info_.find(point_key) == channel_info_.end()) {
-    socket_t sock = -1;
-    sock = util::CreateSocket(view_lidar_info.host_point_port, true, true, true, view_lidar_info.host_ip, "");
-    if (sock < 0) {
-      LOG_ERROR("Create View point data channel faileld, can not create socket, the ip {} port {} ",
-          view_lidar_info.host_ip.c_str(), view_lidar_info.host_point_port);
-      return;
+  std::map<std::string, socket_t> pending;
+  for (uint16_t port : {info.host_point_port, info.host_imu_data_port}) {
+    const std::string key = info.host_ip + ":" + std::to_string(port);
+    if (channel_info_.count(key) || pending.count(key)) {
+      continue;
     }
+    const socket_t sock = util::CreateSocket(port, true, true, true, info.host_ip, "");
+    if (sock < 0) {
+      for (const auto& entry : pending) {
+        util::CloseSock(entry.second);
+      }
+      LOG_ERROR("Create view data socket failed, host {} port {}", info.host_ip, port);
+      return false;
+    }
+    pending.emplace(key, sock);
+  }
+  for (const auto& entry : pending) {
+    const socket_t sock = entry.second;
     socket_vec_.push_back(sock);
-    channel_info_[point_key] = sock;
+    channel_info_.insert(entry);
+    data_channel_.insert(sock);
     data_io_thread_->GetLoop().lock()->AddDelegate(sock, this, nullptr);
   }
-
-  std::string imu_key = view_lidar_info.host_ip + ":" + std::to_string(view_lidar_info.host_imu_data_port);
-  if (channel_info_.find(imu_key) == channel_info_.end()) {
-    socket_t sock = -1;
-    sock = util::CreateSocket(view_lidar_info.host_imu_data_port, true, true, true, view_lidar_info.host_ip, "");
-    if (sock < 0) {
-      LOG_ERROR("Create View point data channel faileld, can not create socket, the ip {} port {} ",
-          view_lidar_info.host_ip.c_str(), view_lidar_info.host_imu_data_port);
-      return;
-    }
-    socket_vec_.push_back(sock);
-    channel_info_[imu_key] = sock;
-    data_io_thread_->GetLoop().lock()->AddDelegate(sock, this, nullptr);
-  }
+  return true;
 }
 
 void DeviceManager::UpdateViewLidarCfgCallback(const uint32_t handle) {
@@ -940,11 +946,11 @@ void DeviceManager::Destory() {
   StopIOThreads();
   detection_host_ip_ = "";
 
-  if (detection_socket_ > 0) {
+  if (detection_socket_ >= 0) {
     detection_io_thread_->GetLoop().lock()->RemoveDelegate(detection_socket_, this);
   }
 
-  if (detection_broadcast_socket_ > 0) {
+  if (detection_broadcast_socket_ >= 0) {
     detection_io_thread_->GetLoop().lock()->RemoveDelegate(detection_broadcast_socket_, this);
   }
 
@@ -952,21 +958,14 @@ void DeviceManager::Destory() {
     std::lock_guard<std::mutex> lock(routing_mutex_);
     for (auto it = command_channel_.begin(); it != command_channel_.end(); ++it) {
       socket_t sock = *it;
-      if (sock > 0) {
-        cmd_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
-      }
-    }
-
-    for (auto it = vec_broadcast_socket_.begin(); it != vec_broadcast_socket_.end(); ++it) {
-      socket_t sock = *it;
-      if (sock > 0) {
+      if (sock >= 0) {
         cmd_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
       }
     }
 
     for (auto it = data_channel_.begin(); it != data_channel_.end(); ++it) {
       socket_t sock = *it;
-      if (sock > 0) {
+      if (sock >= 0) {
         data_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
       }
     }
@@ -977,12 +976,6 @@ void DeviceManager::Destory() {
     }
     socket_vec_.clear();
 
-    for (socket_t & sock : vec_broadcast_socket_) {
-      util::CloseSock(sock);
-      sock = -1;
-    }
-    vec_broadcast_socket_.clear();
-
     custom_lidars_cfg_ptr_ = nullptr;
     type_lidars_cfg_map_.clear();
     custom_lidars_cfg_map_.clear();
@@ -991,11 +984,11 @@ void DeviceManager::Destory() {
     command_channel_.clear();
     data_channel_.clear();
 
-    if (detection_socket_ > 0) {
+    if (detection_socket_ >= 0) {
       util::CloseSock(detection_socket_);
       detection_socket_ = -1;
     }
-    if (detection_broadcast_socket_ > 0) {
+    if (detection_broadcast_socket_ >= 0) {
       util::CloseSock(detection_broadcast_socket_);
       detection_broadcast_socket_ = -1;
     }
@@ -1023,10 +1016,6 @@ void DeviceManager::Destory() {
   {
     std::lock_guard<std::mutex> lock(view_device_mutex_);
     view_devices_.clear();
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(view_lidars_info_mutex_);
     view_lidars_info_.clear();
   }
 }

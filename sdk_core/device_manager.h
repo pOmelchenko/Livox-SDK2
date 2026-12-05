@@ -129,12 +129,14 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
  private:
   void GetLivoxLidarInternalInfo(const uint32_t handle);
   void AddViewLidar(const uint32_t handle, LivoxLidarDiagInternalInfoResponse* response);
-  void CreateViewDataChannel(const ViewLidarIpInfo& view_lidar_info);
+  bool CreateViewDataChannel(const ViewLidarIpInfo& view_lidar_info);
 
+  void AddDetectedRoute(uint32_t handle, uint8_t dev_type, const std::string& lidar_ip);
   void GetLidarConfigMap();
   void InitDevTypeTable(const LivoxLidarCfg& lidar_cfg);
 
   bool CreateIOThread();
+  bool StartIOThreads();
   bool CreateDetectionIOThread();
   bool CreateCommandIOThread();
   bool CreateDataIOThread();
@@ -160,6 +162,9 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
   std::shared_ptr<std::vector<LivoxLidarCfg>> custom_lidars_cfg_ptr_;
   std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_ptr_;
 
+  // Serializes discovery setup. Packet routing never takes this mutex.
+  std::mutex discovery_setup_mutex_;
+
   // Guards the dynamically discovered configuration and every socket-routing
   // registry below. I/O callbacks run on separate detection, command, and data
   // threads, so readers must copy routing state while holding this lock.
@@ -182,7 +187,6 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
 
   std::set<socket_t> command_channel_;
   std::set<socket_t> data_channel_;
-  std::vector<socket_t> vec_broadcast_socket_;
 
   std::shared_ptr<IOThread> cmd_io_thread_;
   std::shared_ptr<IOThread> data_io_thread_;
@@ -202,7 +206,6 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
   std::mutex view_device_mutex_;
   std::map<uint32_t, ViewDevice> view_devices_;
 
-  std::mutex view_lidars_info_mutex_;
   std::map<uint32_t, std::shared_ptr<ViewLidarIpInfo>> view_lidars_info_;
 
   bool enable_save_log_;

@@ -92,7 +92,7 @@ class GeneralCommandHandler : public noncopyable {
   void CommandsHandle(TimePoint now);
   void AddCommand(const Command& command);
   bool RemoveCommand(uint32_t sequence);
-  void AddDetectedLidar(const std::shared_ptr<std::vector<LivoxLidarCfg>>& custom_lidars_cfg_ptr);
+  void AddDetectedLidar(uint32_t handle, const LivoxLidarCfg& cfg);
 
   void SetLivoxLidarInfoChangeCallback(LivoxLidarInfoChangeCallback cb, void* client_data) {
     std::lock_guard<std::mutex> lock(callback_state_mutex_);

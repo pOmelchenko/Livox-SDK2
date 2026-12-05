@@ -97,20 +97,16 @@ bool GeneralCommandHandler::Init(std::shared_ptr<std::vector<LivoxLidarCfg>>& cu
       lidars_command_handler_[kLivoxLidarTypeMid360l].reset(new Mid360lCommandHandler(device_manager_));
     }
   }
-  AddDetectedLidar(custom_lidars_cfg_ptr);
+  for (const auto& cfg : *custom_lidars_cfg_ptr) {
+    AddDetectedLidar(inet_addr(cfg.lidar_net_info.lidar_ipaddr.c_str()), cfg);
+  }
   EnableCallbackOperations();
   return true;
 }
 
-void GeneralCommandHandler::AddDetectedLidar(const std::shared_ptr<std::vector<LivoxLidarCfg>>& custom_lidars_cfg_ptr) {
+void GeneralCommandHandler::AddDetectedLidar(uint32_t handle, const LivoxLidarCfg& cfg) {
   std::lock_guard<std::mutex> lock(custom_lidars_cfg_mutex_);
-  for (auto it = custom_lidars_cfg_ptr->begin(); it != custom_lidars_cfg_ptr->end(); ++it) {
-    const LivoxLidarCfg& lidar_cfg = *it;
-    uint32_t lidar_ip = inet_addr(lidar_cfg.lidar_net_info.lidar_ipaddr.c_str());
-    if (custom_lidars_cfg_map_.find(lidar_ip) == custom_lidars_cfg_map_.end()) {
-      custom_lidars_cfg_map_[lidar_ip] = lidar_cfg;
-    }
-  }
+  custom_lidars_cfg_map_.emplace(handle, cfg);
 }
 
 void GeneralCommandHandler::Destory() {
