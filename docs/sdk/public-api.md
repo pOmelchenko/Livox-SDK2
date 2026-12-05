@@ -81,6 +81,12 @@ field-of-view controls, debug recording, and firmware upgrade. Availability and
 accepted values vary by device family and firmware. Official Livox protocol and
 product documentation determines device semantics.
 
+During a firmware upgrade, the SDK reports a terminal result after the
+corresponding progress callback returns. If an upgrade worker cannot start
+or a command submission fails without delivering a callback, the device's
+progress observer receives `kLivoxLidarEventErr`. A worker launch failure can
+invoke that observer on the thread calling `UpgradeLivoxLidars`.
+
 The applied 1.5.2 source adds Mid-360L point-cloud frequency and time-filter
 controls and extends IMU-range control to Mid-360L. The prior
 `SetLivoxLidarPpsSyncMode` symbol and enum remain available for consumers of
