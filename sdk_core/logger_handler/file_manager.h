@@ -33,6 +33,7 @@
 namespace livox {
 namespace lidar {
 
+bool GetRegularFileSize(const std::string& path, uint64_t& size);
 uint64_t GetDirTotalSize(const std::string& dir_name);
 
 bool GetFileNames(const std::string& dir_name, std::multimap<std::string, std::string>& files_name);

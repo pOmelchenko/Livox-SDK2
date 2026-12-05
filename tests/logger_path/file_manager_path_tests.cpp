@@ -6,7 +6,9 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -104,6 +106,25 @@ void TestNativeFilesystem() {
   Expect(livox::lidar::MakeDirecotory(nested.string()),
          "native nested path should be created");
   Expect(fs::is_directory(nested), "native nested path should exist");
+
+  const fs::path quota_dir = base / "quota";
+  fs::create_directories(quota_dir);
+  const std::string completed_name =
+      "2026-01-02_03-04-05_device_0_1.dat";
+  const std::string active_name = "." + completed_name;
+  std::ofstream(quota_dir / completed_name).put('c');
+  std::ofstream(quota_dir / active_name).put('a');
+  std::multimap<std::string, std::string> completed_files;
+  Expect(livox::lidar::GetFileNames(quota_dir.string(), completed_files),
+         "logger quota directory should be readable");
+  bool found_completed = false;
+  bool found_active = false;
+  for (const auto& entry : completed_files) {
+    found_completed = found_completed || entry.second == completed_name;
+    found_active = found_active || entry.second == active_name;
+  }
+  Expect(found_completed, "completed logger files should be reclaimable");
+  Expect(!found_active, "active logger files should not be reclaimable");
 
 #ifdef WIN32
   const fs::path original_current = fs::current_path();
