@@ -14,4 +14,7 @@ int SendTo(socket_t socket, const char* bytes, int size, int flags,
            const sockaddr* address, socklen_t address_size);
 std::vector<std::vector<uint8_t>> Commands();
 unsigned SocketsAt(uint16_t port);
+unsigned DiscoveryBroadcasts();
+void DeliverDatagram(const std::vector<uint8_t>& bytes, uint32_t source,
+                     uint16_t port);
 }

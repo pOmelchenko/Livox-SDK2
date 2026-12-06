@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -36,16 +37,20 @@ void Deliver(std::vector<uint8_t> bytes) {
   GeneralCommandHandler::GetInstance().Handler(kHandle, kDetectionPort,
       bytes.data(), static_cast<uint32_t>(bytes.size()));
 }
-void Discovery(uint8_t type = kLivoxLidarTypeMid360) {
+void DiscoveryIdentity(uint8_t type, const char* serial_number,
+                       const uint8_t (&ip)[4]) {
   DetectionData detection = {};
   detection.dev_type = type;
   detection.cmd_port = kMid360LidarCmdPort;
-  std::strcpy(detection.sn, "view-test");
-  const uint8_t ip[] = {192, 0, 2, 2};
+  std::strncpy(detection.sn, serial_number, sizeof(detection.sn) - 1u);
   std::memcpy(detection.lidar_ip, ip, sizeof(ip));
   const auto bytes = reinterpret_cast<const uint8_t*>(&detection);
   Deliver(Frame(kCommandIDLidarSearch, 0,
       std::vector<uint8_t>(bytes, bytes + sizeof(detection))));
+}
+void Discovery(uint8_t type = kLivoxLidarTypeMid360) {
+  const uint8_t ip[] = {192, 0, 2, 2};
+  DiscoveryIdentity(type, "view-test", ip);
 }
 CommPacket Decode(std::vector<uint8_t>& bytes) {
   CommPort codec;
@@ -86,6 +91,59 @@ void OnInfo(uint32_t handle, const LivoxLidarInfo* info, void* context) {
           "public discovery callback identity");
   Require(std::strcmp(info->sn, "view-test") == 0, "public serial value");
   ++result.calls;
+}
+bool ApproveExpectedDevice(uint32_t handle, uint8_t, const char* serial_number,
+                           void*) {
+  return handle == kHandle && serial_number != nullptr &&
+      std::strcmp(serial_number, "view-test") == 0;
+}
+void AllowExpectedDevice() {
+  SetLivoxLidarDeviceAdmissionCallback(ApproveExpectedDevice, nullptr);
+}
+struct AdmissionResult {
+  unsigned calls = 0;
+  bool allow = false;
+};
+bool RecordAdmission(uint32_t handle, uint8_t dev_type,
+                     const char* serial_number, void* context) {
+  auto& result = *static_cast<AdmissionResult*>(context);
+  Require(handle == kHandle && dev_type == kLivoxLidarTypeMid360 &&
+          serial_number != nullptr, "admission callback identity");
+  ++result.calls;
+  return result.allow;
+}
+void CheckDiscoveryAdmission() {
+  view_mode_test::expected_master = true;
+  Require(LivoxLidarSdkInit(nullptr, kHost),
+          "admission-policy session initializes");
+  const auto before = view_mode_test::Commands().size();
+
+  Discovery();
+  Require(view_mode_test::Commands().size() == before,
+          "discovery without operator approval has no command side effects");
+
+  AdmissionResult result;
+  SetLivoxLidarDeviceAdmissionCallback(RecordAdmission, &result);
+  const uint8_t mismatched_ip[] = {192, 0, 2, 99};
+  DiscoveryIdentity(kLivoxLidarTypeMid360, "view-test", mismatched_ip);
+  Require(result.calls == 0 && view_mode_test::Commands().size() == before,
+          "advertised address mismatch is rejected before application approval");
+
+  Discovery();
+  Require(result.calls == 1 && view_mode_test::Commands().size() == before,
+          "application denial leaves discovery without command side effects");
+
+  result.allow = true;
+  Discovery();
+  Require(result.calls == 2 && view_mode_test::Commands().size() == before + 1,
+          "application approval preserves ordinary view discovery");
+
+  const uint8_t expected_ip[] = {192, 0, 2, 2};
+  DiscoveryIdentity(kLivoxLidarTypeMid360, "changed-serial", expected_ip);
+  DiscoveryIdentity(kLivoxLidarTypeMid360s, "view-test", expected_ip);
+  Require(result.calls == 2 && view_mode_test::Commands().size() == before + 1,
+          "approved source remains bound to its device type and serial");
+  LivoxLidarSdkUninit();
 }
 void ExerciseViewDiscovery(uint8_t type, bool retry_bind) {
   DiscoveryResult result;
@@ -144,6 +202,7 @@ void ExerciseViewDiscovery(uint8_t type, bool retry_bind) {
 void ViewSession(uint8_t type = kLivoxLidarTypeMid360, bool retry_bind = false) {
   view_mode_test::expected_master = true;
   Require(LivoxLidarSdkInit(nullptr, kHost), "no-JSON initialization succeeds");
+  AllowExpectedDevice();
   ExerciseViewDiscovery(type, retry_bind);
   LivoxLidarSdkUninit();
 }
@@ -155,8 +214,37 @@ void JsonSession(const char* path, bool master) {
   const auto before = view_mode_test::Commands().size();
   Discovery();
   Require(view_mode_test::Commands().size() == before + unsigned(master),
-          "JSON discovery respects explicit SDK role");
+          "exact-IP JSON discovery preserves its configured SDK role");
   LivoxLidarSdkUninit();
+}
+
+void DiscoveryConcurrency(const char* config) {
+  // An error-status ACK still reaches the production receive codec but creates
+  // no device/command state. Both view and exact-IP sessions previously shared
+  // that codec with the independent discovery-sender thread.
+  DetectionData detection = {};
+  detection.ret_code = 1;
+  detection.dev_type = kLivoxLidarTypeMid360;
+  detection.cmd_port = kMid360LidarCmdPort;
+  std::memcpy(detection.lidar_ip, &kHandle, sizeof(kHandle));
+  const auto* payload = reinterpret_cast<const uint8_t*>(&detection);
+  const auto response = Frame(kCommandIDLidarSearch, 0,
+      std::vector<uint8_t>(payload, payload + sizeof(detection)));
+  const auto before_broadcasts = view_mode_test::DiscoveryBroadcasts();
+  const auto before_commands = view_mode_test::Commands().size();
+  view_mode_test::expected_master = true;
+  Require(LivoxLidarSdkInit(config, kHost), "concurrent discovery initializes");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  unsigned received = 0;
+  do {
+    view_mode_test::DeliverDatagram(response, kHandle, kDetectionPort);
+    ++received;
+    Require(std::chrono::steady_clock::now() < deadline,
+            "production discovery sender makes progress while receiving");
+  } while (view_mode_test::DiscoveryBroadcasts() < before_broadcasts + 2);
+  LivoxLidarSdkUninit();
+  Require(received > 0 && view_mode_test::Commands().size() == before_commands,
+          "concurrent error ACKs have no command side effects");
 }
 
 uint16_t Read16(const uint8_t* data) {
@@ -178,6 +266,7 @@ std::vector<uint16_t> QueryKeys(const CommPacket& packet) {
 void BeginInfoSession(uint8_t type) {
   view_mode_test::expected_master = true;
   Require(LivoxLidarSdkInit(nullptr, kHost), "information-query session initializes");
+  AllowExpectedDevice();
   Discovery(type);
   auto firmware = InfoResponse(1);
   Append16(firmware, kKeyFwType);
@@ -371,7 +460,14 @@ void ExplicitImuRange() {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 4 && std::strcmp(argv[3], "--discovery-concurrency") == 0) {
+    DiscoveryConcurrency(nullptr);
+    DiscoveryConcurrency(argv[1]);
+    std::cout << "Concurrent discovery sends and receives passed\n";
+    return 0;
+  }
   Require(argc == 3, "master and non-master JSON fixture paths required");
+  CheckDiscoveryAdmission();
   QueryWireLists();
   QueryCompletion(false);
   QueryCompletion(true);

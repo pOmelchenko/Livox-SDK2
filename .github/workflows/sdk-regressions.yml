@@ -176,6 +176,34 @@ jobs:
           ctest --test-dir build/view-mode-sanitizers
           --output-on-failure --no-tests=error
 
+  discovery-concurrency-tsan:
+    name: Discovery concurrency (TSAN)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: Configure discovery ThreadSanitizer
+        env:
+          CXX: g++
+        run: >-
+          cmake -S tests/view_mode -B build/discovery-tsan
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DVIEW_MODE_ENABLE_TSAN=ON
+
+      - name: Build discovery ThreadSanitizer
+        run: cmake --build build/discovery-tsan --parallel 4
+
+      - name: Run discovery concurrency regression
+        run: >-
+          ctest --test-dir build/discovery-tsan
+          -R '^livox_discovery_concurrency_tests$'
+          --output-on-failure --no-tests=error
+
   gprmc-sanitizers:
     name: GPRMC sanitizers
     runs-on: ubuntu-24.04

@@ -45,6 +45,11 @@ void DeviceManager::HandleDetectionData(std::uint32_t, DetectionData*, bool,
 void DeviceManager::UpdateViewLidarCfgCallback(const std::uint32_t) {
 }
 
+bool DeviceManager::AdmitDiscoveredLidar(
+    std::uint32_t, const DetectionData&, const std::string&) {
+  return true;
+}
+
 LoggerManager::LoggerManager() {
 }
 

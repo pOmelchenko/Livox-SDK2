@@ -19,7 +19,8 @@ A device-family object such as `HAP` or `MID360` contains:
 - `lidar_net_info`: device-side command, status, point, IMU, and log ports;
 - `host_net_info`: a list of host interfaces and the device addresses assigned
   to each host;
-- `lidar_ip`: device addresses expected on that host interface;
+- `lidar_ip`: device addresses expected on that host interface. Exact entries
+  are the preferred admission allowlist;
 - `host_ip`: the local interface address;
 - `multicast_ip`: an optional multicast group for the host entry;
 - `cmd_data_port`, `push_msg_port`, `point_data_port`, `imu_data_port`, and
@@ -28,6 +29,16 @@ A device-family object such as `HAP` or `MID360` contains:
 Names and accepted shapes are implemented in
 [`sdk_core/parse_cfg_file.cpp`](../../sdk_core/parse_cfg_file.cpp). Review that
 source and the matching sample before relying on an optional field.
+
+An exact `lidar_ip` entry admits only discovery and traffic whose UDP source
+matches that configured address and whose discovered device type matches the
+configuration. Omitting `lidar_ip` selects type-wide discovery, but a matching
+packet is not admitted automatically. The application must register
+`SetLivoxLidarDeviceAdmissionCallback` and return `true` only after matching the
+source address, device type, and serial number to operator-controlled inventory.
+Those callback values originate on the network and are not cryptographic proof
+of device identity. Without the callback, type-wide discoveries are ignored
+before device registration, command routing, or diagnostic-data handling.
 
 During initialization, `ParamsCheck` normalizes device-side ports for `MID360`,
 `Mid360s`, and `Mid360l` to command `56100`, status `56200`, point-cloud `56300`,
@@ -70,9 +81,11 @@ mode without a JSON file. Supply the local IPv4 address in `host_ip`; logger
 configuration is optional. Each view-mode initialization creates a fresh
 framework configuration with `master_sdk = true` before starting handlers or
 I/O. View mode controls discovered devices, including querying their firmware
-type and configuring data delivery. It does not inherit the role from an
-earlier JSON-configured session. After uninitialization or a failed startup,
-the next view-mode initialization selects this controlling role again.
+type and configuring data delivery after the application admission callback
+approves them. Register that callback after every initialization and before
+starting discovery-dependent application work. View mode does not inherit the
+role or an earlier session's approvals. After uninitialization or a failed
+startup, the next view-mode initialization selects this controlling role again.
 
 JSON initialization preserves an explicitly configured `master_sdk` value,
 including `false`. Use JSON configuration when a receiving instance is needed.
@@ -109,12 +122,14 @@ logs or local paths.
 
 Before connecting a configuration to a device:
 
-1. verify that every address belongs to the intended isolated interface;
+1. prefer exact `lidar_ip` entries and verify each address against trusted
+   inventory;
 2. check for port conflicts on the host;
 3. confirm the device-family block matches the hardware and firmware guidance;
 4. ensure only the intended instance can send control commands;
-5. choose a bounded log directory and retention policy;
-6. remove credentials and private network details before sharing the file.
+5. require an admission callback for intentional type-wide or view discovery;
+6. choose a bounded log directory and retention policy;
+7. remove credentials and private network details before sharing the file.
 
 Configuration and firmware compatibility are device claims. Validate them on
 the exact revision and environment; a successful build alone is insufficient.

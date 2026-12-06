@@ -5,6 +5,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/LivoxSdkTestSource.cmake")
 find_package(Threads REQUIRED)
 
 option(VIEW_MODE_ENABLE_SANITIZERS "Enable view-mode ASan/UBSan" OFF)
+option(VIEW_MODE_ENABLE_TSAN "Enable view-mode ThreadSanitizer" OFF)
+if(VIEW_MODE_ENABLE_SANITIZERS AND VIEW_MODE_ENABLE_TSAN)
+  message(FATAL_ERROR "Use separate build trees for ASan/UBSan and TSan")
+endif()
 # Redirect only the device manager's final sendto boundary. Initialization,
 # discovery, role selection, request construction and ACK dispatch stay real.
 configure_file(device_manager_transport.cpp.in device_manager_transport.cpp @ONLY)
@@ -52,6 +56,14 @@ if(VIEW_MODE_ENABLE_SANITIZERS)
   target_compile_options(livox_view_mode_tests PRIVATE ${VIEW_MODE_SANITIZERS})
   target_link_options(livox_view_mode_tests PRIVATE ${VIEW_MODE_SANITIZERS})
 endif()
+if(VIEW_MODE_ENABLE_TSAN)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    message(FATAL_ERROR "View-mode ThreadSanitizer requires Clang or GCC")
+  endif()
+  target_compile_options(livox_view_mode_tests PRIVATE
+    -fsanitize=thread -fno-omit-frame-pointer -g)
+  target_link_options(livox_view_mode_tests PRIVATE -fsanitize=thread)
+endif()
 foreach(role true false)
   set(VIEW_MODE_MASTER_ROLE ${role})
   configure_file(role_config.json.in role_${role}.json @ONLY)
@@ -61,3 +73,8 @@ add_test(NAME livox_view_mode_tests COMMAND livox_view_mode_tests
   "${CMAKE_CURRENT_BINARY_DIR}/role_false.json")
 set_tests_properties(livox_view_mode_tests PROPERTIES
   LABELS downstream_regression TIMEOUT 45)
+add_test(NAME livox_discovery_concurrency_tests COMMAND livox_view_mode_tests
+  "${CMAKE_CURRENT_BINARY_DIR}/role_true.json"
+  "${CMAKE_CURRENT_BINARY_DIR}/role_false.json" --discovery-concurrency)
+set_tests_properties(livox_discovery_concurrency_tests PROPERTIES
+  LABELS downstream_regression TIMEOUT 15)
