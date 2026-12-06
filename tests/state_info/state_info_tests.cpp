@@ -1,7 +1,10 @@
 #include "command_handler/parse_lidar_state_info.h"
 
+#include "rapidjson/document.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -158,6 +161,46 @@ void CheckValidUpstreamBehavior() {
   ExpectContains("point frequency key", output, "\"pcl_freq_mode\": 2");
 }
 
+void CheckInstallationOffsets(std::int32_t x, std::int32_t y, std::int32_t z) {
+  const LivoxLidarInstallAttitude attitude = {1.25f, -2.5f, 3.75f, x, y, z};
+  std::vector<std::uint8_t> value(sizeof(attitude));
+  std::memcpy(value.data(), &attitude, sizeof(attitude));
+  std::vector<std::uint8_t> payload = StateInfoHeader(1u);
+  AppendTlv(&payload, static_cast<std::uint16_t>(kKeyInstallAttitude), value);
+
+  std::string output;
+  if (!Parse(payload, static_cast<std::uint16_t>(payload.size()), &output)) {
+    ExpectTrue("installation-attitude state-info payload parses", false);
+    return;
+  }
+
+  rapidjson::Document json;
+  json.Parse(output.c_str());
+  if (!json.IsObject() || !json.HasMember("install_attitude") ||
+      !json["install_attitude"].IsObject()) {
+    ExpectTrue("installation-attitude JSON object is present", false);
+    return;
+  }
+
+  const auto& installation = json["install_attitude"];
+  const auto expect_offset = [&](const char* axis, std::int32_t expected) {
+    const auto offset = installation.FindMember(axis);
+    if (offset != installation.MemberEnd() &&
+        offset->value.IsInt() && offset->value.GetInt() == expected) {
+      return;
+    }
+    std::cerr << axis << ": expected int32 " << expected
+              << " in:\n" << output << '\n';
+    ++failures;
+  };
+  expect_offset("x_mm", x);
+  expect_offset("y_mm", y);
+  expect_offset("z_mm", z);
+  ExpectContains("installation roll", output, "\"roll_deg\": 1.25");
+  ExpectContains("installation pitch", output, "\"pitch_deg\": -2.5");
+  ExpectContains("installation yaw", output, "\"yaw_deg\": 3.75");
+}
+
 void CheckMalformedBoundaries() {
   std::string output;
 
@@ -223,6 +266,9 @@ void CheckMalformedBoundaries() {
 
 int main() {
   CheckValidUpstreamBehavior();
+  CheckInstallationOffsets(-1, 0, -42);
+  CheckInstallationOffsets(INT32_MIN, INT32_MAX, INT32_MIN);
+  CheckInstallationOffsets(INT32_MAX, INT32_MIN, INT32_MAX);
   CheckMalformedBoundaries();
 
   if (failures != 0) {
