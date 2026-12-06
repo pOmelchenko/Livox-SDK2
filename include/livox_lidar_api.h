@@ -50,6 +50,18 @@ void GetLivoxLidarSdkVer(LivoxLidarSdkVer *version);
 bool LivoxLidarSdkInit(const char* path, const char* host_ip = "", const LivoxLidarLoggerCfgInfo* log_cfg_info = nullptr);
 
 /**
+ * Set the decision callback for devices found by view or type-wide discovery.
+ * Devices listed by an exact lidar_ip configuration do not require this callback.
+ * A discovered device is ignored unless the callback returns true. The callback
+ * runs on an SDK I/O thread and its inputs are unauthenticated network data.
+ * Register it again after each successful SDK initialization that uses open
+ * discovery, and keep client_data alive until LivoxLidarSdkUninit returns.
+ * @param cb Callback that approves one source IP, device type, and serial identity.
+ * @param client_data Application data passed to the callback.
+ */
+void SetLivoxLidarDeviceAdmissionCallback(LivoxLidarDeviceAdmissionCallback cb, void* client_data);
+
+/**
  * Start the device scanning routine which runs on a separate thread.
  * @return true if successfully started, otherwise false.
  */

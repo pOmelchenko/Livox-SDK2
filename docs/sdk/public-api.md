@@ -24,13 +24,14 @@ the compiled numeric SDK version. Initialization accepts a configuration path
 and optional host and logger settings as declared in the checked-out header.
 
 Registrations made through `SetLivoxLidarInfoCallback`,
-`SetLivoxLidarInfoChangeCallback`, and `LivoxLidarAddCmdObserver` are scoped to
-one initialized SDK lifecycle. `LivoxLidarSdkUninit` removes those registrations
-and stops retaining their `client_data` pointers; it does not own or free the
-application data. A later successful `LivoxLidarSdkInit` does not restore the
-old registrations. Applications that restart the SDK in one process must
-register each required callback or observer again with currently valid
-`client_data` before calling `LivoxLidarSdkStart`.
+`SetLivoxLidarInfoChangeCallback`, `SetLivoxLidarDeviceAdmissionCallback`, and
+`LivoxLidarAddCmdObserver` are scoped to one initialized SDK lifecycle.
+`LivoxLidarSdkUninit` removes those registrations and stops retaining their
+`client_data` pointers; it does not own or free the application data. A later
+successful `LivoxLidarSdkInit` does not restore the old registrations.
+Applications that restart the SDK in one process must register each required
+callback or observer again with currently valid `client_data` before calling
+`LivoxLidarSdkStart`.
 
 Serialize initialization and uninitialization on an application control thread,
 and stop concurrent application API work before uninitialization. Do not call
@@ -47,6 +48,16 @@ The API exposes callbacks for point-cloud packets, IMU packets, device
 information, command observation, state changes, query results, and command
 completion. Callback parameters and structures are defined in
 [`livox_lidar_def.h`](../../include/livox_lidar_def.h).
+
+`SetLivoxLidarDeviceAdmissionCallback` is the fail-closed boundary for view and
+type-wide discovery. Exact `lidar_ip` configurations are operator allowlists and
+do not invoke it. Other protocol-valid responders remain unregistered and
+cannot establish command, data, log, or debug routes unless the callback returns
+`true`. Its source handle, device type, and serial are attacker-influenced
+network values; applications should compare all applicable fields with trusted
+inventory and must not treat the callback as transport authentication. An
+approval is bound to that source address, device type, and serial for the SDK
+session, so a later conflicting discovery is rejected.
 
 Applications must establish their own synchronization and shutdown ordering.
 Do not infer ownership or a lifetime beyond the declaration, implementation,
@@ -127,9 +138,9 @@ mean all MID-360S firmware lacks IMU-range support.
 For an information-query ACK, callback status `kLivoxLidarStatusSuccess` means
 that a response was delivered: applications must also check `response->ret_code`
 before using its values. Device error `0x20` is preserved. The public broad
-query does not automatically retry a rejected or timed-out request. View-mode
-discovery can issue another read on a later discovery response until setup
-succeeds; that existing discovery behavior is unchanged. See the
+query does not automatically retry a rejected or timed-out request. After
+admission, view-mode discovery can issue another read on a later discovery
+response until setup succeeds; that retry behavior is unchanged. See the
 [MID-360S hardware procedure](mid360s-information-query.md) for qualification
 of an exact candidate revision.
 

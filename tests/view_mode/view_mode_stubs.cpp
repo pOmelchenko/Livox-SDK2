@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <atomic>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include "view_mode_test_support.h"
@@ -26,6 +28,12 @@ std::map<socket_t, uint16_t> sockets;
 std::vector<std::vector<uint8_t>> commands;
 socket_t next_socket = 10;
 uint16_t fail_bind_port = 0;
+std::atomic<unsigned> discovery_broadcasts{0};
+// Socket receive fixtures belong to the calling receiver thread. In particular,
+// receiving must not acquire the sender's transport mutex and accidentally
+// synchronize otherwise-racy codec accesses before ThreadSanitizer sees them.
+thread_local const std::vector<uint8_t>* received_bytes = nullptr;
+thread_local sockaddr_in received_address = {};
 void ProbeRole() {
   const auto config = livox::lidar::DeviceManager::GetInstance().sdk_framework_cfg_ptr_;
   if (!config || config->master_sdk != expected_master) ++invalid_startup_roles;
@@ -42,6 +50,8 @@ int SendTo(socket_t socket, const char* bytes, int size, int,
   if (packet.cmd_id != livox::lidar::kCommandIDLidarSearch) {
     commands.emplace_back(bytes, bytes + size);
     if (fail_command_send) return -1;
+  } else {
+    discovery_broadcasts.fetch_add(1, std::memory_order_relaxed);
   }
   return size;
 }
@@ -58,6 +68,20 @@ unsigned SocketsAt(uint16_t port) {
   unsigned count = 0;
   for (const auto& socket : sockets) if (socket.second == port) ++count;
   return count;
+}
+unsigned DiscoveryBroadcasts() {
+  return discovery_broadcasts.load(std::memory_order_relaxed);
+}
+void DeliverDatagram(const std::vector<uint8_t>& bytes, uint32_t source,
+                     uint16_t port) {
+  if (received_bytes) std::abort();
+  received_bytes = &bytes;
+  received_address = {};
+  received_address.sin_family = AF_INET;
+  received_address.sin_addr.s_addr = source;
+  received_address.sin_port = htons(port);
+  livox::lidar::DeviceManager::GetInstance().OnData(socket_t(-1), nullptr);
+  if (received_bytes) std::abort();
 }
 }  // namespace view_mode_test
 
@@ -78,7 +102,17 @@ void CloseSock(socket_t socket) {
   std::lock_guard<std::mutex> lock(view_mode_test::transport_mutex);
   if (view_mode_test::sockets.erase(socket) != 1) std::abort();
 }
-size_t RecvFrom(socket_t&, void*, size_t, int, sockaddr*, int*) { std::abort(); }
+size_t RecvFrom(socket_t&, void* bytes, size_t capacity, int,
+                sockaddr* address, int* address_size) {
+  const auto* received = view_mode_test::received_bytes;
+  if (!received || received->size() > capacity ||
+      *address_size < int(sizeof(sockaddr_in))) std::abort();
+  std::memcpy(bytes, received->data(), received->size());
+  std::memcpy(address, &view_mode_test::received_address, sizeof(sockaddr_in));
+  *address_size = sizeof(sockaddr_in);
+  view_mode_test::received_bytes = nullptr;
+  return received->size();
+}
 }
 // No event-loop threads or timer callbacks are started by these doubles.
 ThreadBase::ThreadBase() : quit_(false) {}

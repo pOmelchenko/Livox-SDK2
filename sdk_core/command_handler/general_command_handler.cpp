@@ -165,7 +165,8 @@ void GeneralCommandHandler::Handler(uint32_t handle, uint16_t lidar_port, uint8_
   }
 
   if (lidar_port == kDetectionPort && packet.cmd_id == kCommandIDLidarSearch) {
-    if (packet.cmd_type == kCommandTypeCmd) {
+    if (packet.cmd_type != kCommandTypeAck ||
+        packet.sender_type != kLidarSend) {
       return;
     }
     HandleDetectionData(handle, lidar_port, packet);
@@ -227,7 +228,8 @@ void GeneralCommandHandler::Handler(const uint8_t dev_type, const uint32_t handl
   }
   
   if (lidar_port == kDetectionPort && packet.cmd_id == kCommandIDLidarSearch) {
-    if (packet.cmd_type == kCommandTypeCmd) {
+    if (packet.cmd_type != kCommandTypeAck ||
+        packet.sender_type != kLidarSend) {
       return;
     }
     HandleDetectionData(handle, lidar_port, packet);
@@ -399,15 +401,21 @@ void GeneralCommandHandler::HandleDetectionData(uint32_t handle, uint16_t lidar_
 void GeneralCommandHandler::HandleAcceptedDetectionData(
     uint32_t handle, DetectionData* detection_data,
     const std::string& serial_number) {
+  if (!VerifyNetSegment(detection_data)) {
+    return;
+  }
+
+  if (device_manager_ == nullptr ||
+      !device_manager_->AdmitDiscoveredLidar(
+          handle, *detection_data, serial_number)) {
+    return;
+  }
+
   LOG_INFO("Handle detection data, handle:{}, dev_type:{}, sn:{}, cmd_port:{}",
       handle, detection_data->dev_type, serial_number, detection_data->cmd_port);
 
   LoggerManager::GetInstance().AddDevice(handle, detection_data);
   DebugPointCloudManager::GetInstance().AddDevice(handle, detection_data);
-
-  if (!VerifyNetSegment(detection_data)) {
-    return;
-  }
 
   CreateCommandHandler(detection_data->dev_type);
 

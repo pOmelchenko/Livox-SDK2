@@ -133,10 +133,12 @@ the tests do not open sockets or qualify physical-device behavior.
 facade, JSON parser, device manager, general and model-specific command handlers,
 packet codec, and request builders. A synthetic discovery/ACK exchange verifies
 firmware-type queries, ordinary information reads, data-channel creation,
-configuration commands, and the public device-information callback. It covers
-fresh and repeated view sessions, JSON master/non-master roles, transitions to
-view mode, independent framework configurations, and retry after logger or
-I/O-initialization failure.
+configuration commands, and the public device-information callback. Discovery
+fixtures also assert default denial, explicit application rejection and
+approval, source/advertised-address agreement, and session identity binding.
+It covers fresh and repeated view sessions, JSON master/non-master roles,
+transitions to view mode, independent framework configurations, and retry after
+logger or I/O-initialization failure.
 
 The #54 regressions call the public information-query API and inspect encoded
 packets for all five supported query lists. MID-360S excludes optional IMU-range;
@@ -162,6 +164,15 @@ packed-C++ configuration alignment limitation is excluded, as in
 `command_dispatch/`; other undefined-behavior and address checks stay enabled.
 The suite is also included in the common platform matrix and a Linux sanitizer
 job.
+
+`livox_discovery_concurrency_tests` injects discovery UDP replies through the
+production device manager while its real discovery-sender thread broadcasts.
+It covers view and exact-IP sessions, validates outgoing packet checksums, and
+checks that error-status replies do not create command side effects. Socket
+receive fixtures are thread-local to avoid adding synchronization between the
+production send and receive codecs. Configure a separate focused build with
+`-DVIEW_MODE_ENABLE_TSAN=ON` and run this case under ThreadSanitizer to detect
+shared mutable CRC state. ASan/UBSan and TSan cannot be combined in one build.
 
 ## GPRMC parser regressions
 
@@ -200,7 +211,7 @@ It distinguishes three kinds of surface:
 Configuration compares the inventory with all public function declarations in
 the selected `livox_lidar_api.h`. An added, removed, or renamed installed
 entrypoint therefore requires an explicit inventory decision. The current
-inventory contains 64 functions. The state-info regression target also checks
+inventory contains 65 functions. The state-info regression target also checks
 the retained offsets of the pre-sync packed public structure. Public types,
 callbacks, enum values, and layout contracts remain authoritative in the three
 installed headers; this focused check does not establish a general ABI guarantee.
