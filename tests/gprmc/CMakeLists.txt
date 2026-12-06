@@ -59,16 +59,30 @@ foreach(target IN ITEMS livox_gprmc_tests livox_parse_gprmc_tests)
   endif()
 
   add_test(NAME ${target} COMMAND ${target})
-  # The existing parser uses local mktime. Pin its environment without changing
-  # production timezone semantics; the expected timestamps are fixed UTC values.
-  set_tests_properties(${target} PROPERTIES
-    LABELS downstream_regression
-    ENVIRONMENT "TZ=UTC0"
-  )
-  if(GPRMC_ENABLE_SANITIZERS)
-    set_property(TEST ${target} APPEND PROPERTY ENVIRONMENT
-      "ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0"
-      "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
-    )
-  endif()
 endforeach()
+
+# Run the same production parser fixtures in both host time zones.
+set_tests_properties(livox_parse_gprmc_tests PROPERTIES ENVIRONMENT "TZ=UTC0")
+add_test(NAME livox_parse_gprmc_non_utc_tests COMMAND livox_parse_gprmc_tests)
+if(WIN32)
+  # The Windows CRT reads a TZ rule instead of an IANA zone name.
+  set(gprmc_non_utc_tz "PST8PDT")
+else()
+  set(gprmc_non_utc_tz "America/Los_Angeles")
+endif()
+set_tests_properties(livox_parse_gprmc_non_utc_tests PROPERTIES
+  ENVIRONMENT "TZ=${gprmc_non_utc_tz}"
+)
+
+set(gprmc_tests
+  livox_gprmc_tests
+  livox_parse_gprmc_tests
+  livox_parse_gprmc_non_utc_tests
+)
+set_tests_properties(${gprmc_tests} PROPERTIES LABELS downstream_regression)
+if(GPRMC_ENABLE_SANITIZERS)
+  set_property(TEST ${gprmc_tests} APPEND PROPERTY ENVIRONMENT
+    "ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0"
+    "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+  )
+endif()

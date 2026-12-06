@@ -40,7 +40,7 @@
 #include <inttypes.h>
 #include <string>
 #include <iomanip>
-#include <chrono>
+#include <ctime>
 #include <vector>
 
 namespace livox {
@@ -50,9 +50,13 @@ std::int64_t StringToTimestamp(std::string const& fmt, std::string const& date) 
     std::tm timestamp = {};
     std::stringstream date_ss(date);
     date_ss >> std::get_time(&timestamp, fmt.c_str());
-    auto time_point = std::chrono::system_clock::from_time_t(std::mktime(&timestamp));
 
-    return std::chrono::duration_cast<std::chrono::seconds>(time_point.time_since_epoch()).count();
+    // GPRMC supplies UTC, regardless of the host time zone.
+#ifdef _WIN32
+    return ::_mkgmtime64(&timestamp);
+#else
+    return ::timegm(&timestamp);
+#endif
 }
 
 std::vector<std::string> Split(std::string const& str, char const pattern) {

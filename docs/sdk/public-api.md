@@ -92,6 +92,10 @@ field-of-view controls, debug recording, and firmware upgrade. Availability and
 accepted values vary by device family and firmware. Official Livox protocol and
 product documentation determines device semantics.
 
+`SetLivoxLidarRmcSyncTime` interprets the date and time in a GPRMC sentence as
+UTC. The SDK sends the whole-second timestamp as nanoseconds since the Unix
+epoch, independent of the host time zone.
+
 During a firmware upgrade, the SDK reports a terminal result after the
 corresponding progress callback returns. If an upgrade worker cannot start
 or a command submission fails without delivering a callback, the device's
