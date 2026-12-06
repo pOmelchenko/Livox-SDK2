@@ -23,6 +23,7 @@ set(LIVOX_SDK_PUBLIC_API_LIFECYCLE_FUNCTIONS
 )
 
 set(LIVOX_SDK_PUBLIC_API_CALLBACK_FUNCTIONS
+  SetLivoxLidarDeviceAdmissionCallback
   SetLivoxLidarPointCloudCallBack
   LivoxLidarAddCmdObserver
   LivoxLidarRemoveCmdObserver
@@ -132,6 +133,9 @@ set(LIVOX_SDK_INTERNAL_API_DEVICE_MANAGER_SYMBOLS
   DeviceManager::GetInstance
   DeviceManager::Init
   DeviceManager::Destory
+  DeviceManager::SetDeviceAdmissionCallback
+  DeviceManager::AdmitDiscoveredLidar
+  DeviceManager::IsLidarAdmitted
   DeviceManager::HandleDetectionData
   DeviceManager::SendCommand
   DeviceManager::SendLoggerCommand

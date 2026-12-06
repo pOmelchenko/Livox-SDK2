@@ -50,7 +50,11 @@ Device-specific examples live beside each sample. For example:
 - [`avia2_config.json`](../../samples/livox_lidar_quick_start/avia2_config.json)
 
 Copy an example outside the source tree, review every address and port, and
-adapt it to the isolated device network. The
+adapt it to the isolated device network. Add the intended device addresses as
+exact `lidar_ip` entries whenever possible. If the application intentionally
+uses a type-wide configuration, it must register
+`SetLivoxLidarDeviceAdmissionCallback` and approve only identities matched to a
+trusted inventory; view mode has the same requirement. The
 [configuration guide](configuration.md) explains the fields.
 
 ## 4. Run the quick-start sample

@@ -110,6 +110,11 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
       std::shared_ptr<LivoxLidarLoggerCfg> lidar_logger_cfg_ptr,
       std::shared_ptr<LivoxLidarSdkFrameworkCfg>& sdk_framework_cfg_ptr);
 
+  void SetDeviceAdmissionCallback(LivoxLidarDeviceAdmissionCallback cb, void* client_data);
+  bool AdmitDiscoveredLidar(uint32_t handle, const DetectionData& detection_data,
+      const std::string& serial_number);
+  bool IsLidarAdmitted(uint32_t handle);
+
   void HandleDetectionData(uint32_t handle, DetectionData* detection_data, bool is_get_loader_mode, bool is_load_mode);
 
   int SendCommand(const uint8_t dev_type, const uint32_t handle, const std::vector<uint8_t>& buf, 
@@ -164,6 +169,15 @@ class DeviceManager : public IOLoop::IOLoopDelegate {
 
   // Serializes discovery setup. Packet routing never takes this mutex.
   std::mutex discovery_setup_mutex_;
+
+  struct AdmittedLidarIdentity {
+    uint8_t dev_type;
+    std::string serial_number;
+  };
+  std::mutex admission_mutex_;
+  std::map<uint32_t, AdmittedLidarIdentity> admitted_lidars_;
+  LivoxLidarDeviceAdmissionCallback device_admission_cb_;
+  void* device_admission_client_data_;
 
   // Guards the dynamically discovered configuration and every socket-routing
   // registry below. I/O callbacks run on separate detection, command, and data
