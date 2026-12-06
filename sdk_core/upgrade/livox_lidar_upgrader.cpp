@@ -521,7 +521,7 @@ void LivoxLidarUpgrader::UpgradeCompleteResponseHandler(livox_status status, uin
       upgrade->FsmEventHandler(kLivoxLidarEventComplete, 100);
     } else {
       upgrade->try_count_ = 0;
-      upgrade->FsmEventHandler(kLivoxLidarEventReinit, 100);
+      upgrade->FsmEventHandler(kLivoxLidarEventTimeout, 100);
       printf("Upgrade complete failed, the livox_lidar[%u] reboot device exceed limit! exit!\r\n", handle);
     }
   }
