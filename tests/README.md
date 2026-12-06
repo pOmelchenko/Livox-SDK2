@@ -48,7 +48,9 @@ that completion remains unpublished until the terminal observer returns. It
 also covers worker launch failure and both forms of send failure (with an
 inline retry callback and without a callback). It then destroys the upgrader while retaining a terminal callback and
 checks that late delivery is detached from the released object. No network or
-device is contacted.
+device is contacted. Firmware parser cases require an exact header, nonempty
+payload, and tail layout; reject payloads above 128 MiB, truncation, and trailing
+bytes; and check that a rejected replacement cannot expose a prior payload.
 
 For GCC or Clang, configure this focused entrypoint with
 `-DUPGRADE_LIFECYCLE_ENABLE_SANITIZERS=ON` to enable ASan/UBSan. The check does

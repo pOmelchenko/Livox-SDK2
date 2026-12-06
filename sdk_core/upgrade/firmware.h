@@ -26,6 +26,7 @@
 #define LIVOX_UPGRADE_FIRMWARE_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <ios>
 
@@ -37,6 +38,9 @@ namespace lidar {
 const uint32_t kMd5SignatureLength = 16;
 const uint32_t kEnlFileVersionV2 = 0x02000000;
 const uint32_t kEnlFileVersionV3 = 0x03000000;
+// Bound package-controlled allocation while leaving ample room for supported
+// firmware images. Packages must contain exactly one payload within this cap.
+const uint32_t kMaxFirmwarePayloadSize = 128u * 1024u * 1024u;
 
 typedef enum {
   kFirmwareMultiApp = 0,
@@ -138,6 +142,7 @@ class Firmware {
  private:
   uint64_t MiniFileSize();
   bool ReadAndCheckHeader();
+  void Reset();
   std::ifstream file_;
 
   FastCRC16 crc16_;

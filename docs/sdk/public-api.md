@@ -87,6 +87,12 @@ or a command submission fails without delivering a callback, the device's
 progress observer receives `kLivoxLidarEventErr`. A worker launch failure can
 invoke that observer on the thread calling `UpgradeLivoxLidars`.
 
+`SetLivoxLidarUpgradeFirmwarePath` accepts a package only when its CRC-valid
+header declares a nonempty payload no larger than 128 MiB and the file contains
+exactly that payload followed by one firmware tail. Truncated packages and
+packages with trailing bytes are rejected, and rejection clears any previously
+loaded package data.
+
 The applied 1.5.2 source adds Mid-360L point-cloud frequency and time-filter
 controls and extends IMU-range control to Mid-360L. The prior
 `SetLivoxLidarPpsSyncMode` symbol and enum remain available for consumers of
