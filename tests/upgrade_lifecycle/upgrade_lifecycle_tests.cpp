@@ -1,9 +1,13 @@
 #include <algorithm>
+#include <cstdio>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -45,6 +49,113 @@ void Check(bool condition, const char* message) {
     std::cerr << message << '\n';
     ++failures;
   }
+}
+
+class ScopedFirmwareFile {
+ public:
+  explicit ScopedFirmwareFile(const char* name)
+      : path_(std::string("livox_firmware_parser_") + name + ".bin") {
+    std::remove(path_.c_str());
+  }
+
+  ~ScopedFirmwareFile() {
+    std::remove(path_.c_str());
+  }
+
+  const std::string& path() const {
+    return path_;
+  }
+
+  bool Write(uint32_t declared_length, const std::vector<uint8_t>& payload,
+             std::size_t tail_length, std::size_t trailing_length = 0) {
+    LivoxEncryptFirmwareHeader header = {};
+    header.file_version = kEnlFileVersionV2;
+    header.firmware_length = declared_length;
+    FastCRC16 crc16;
+    header.header_checksum = crc16.mcrf4xx(
+        reinterpret_cast<const uint8_t*>(&header),
+        kLivoxFirmwareHeaderChecksumOffset);
+
+    LivoxEncryptFirmwareTail tail = {};
+    std::ofstream output(path_.c_str(), std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    if (!payload.empty()) {
+      output.write(reinterpret_cast<const char*>(payload.data()),
+                   static_cast<std::streamsize>(payload.size()));
+    }
+    output.write(reinterpret_cast<const char*>(&tail),
+                 static_cast<std::streamsize>(tail_length));
+    for (std::size_t i = 0; i < trailing_length; ++i) {
+      output.put('\0');
+    }
+    output.close();
+    return output.good();
+  }
+
+ private:
+  std::string path_;
+};
+
+void CheckFirmwarePackageValidation() {
+  const std::vector<uint8_t> payload = {0x10u, 0x20u, 0x30u};
+  ScopedFirmwareFile valid("valid");
+  Check(valid.Write(static_cast<uint32_t>(payload.size()), payload,
+                    sizeof(LivoxEncryptFirmwareTail)),
+        "valid firmware fixture is written");
+
+  Firmware firmware;
+  Check(firmware.Open(valid.path().c_str()),
+        "an exact nonempty firmware package is accepted");
+  Check(firmware.header_.firmware_length == payload.size() &&
+            firmware.data_ != nullptr &&
+            std::memcmp(firmware.data_, payload.data(), payload.size()) == 0,
+        "accepted firmware preserves every payload byte");
+
+  ScopedFirmwareFile oversized("oversized");
+  Check(oversized.Write(kMaxFirmwarePayloadSize + 1u,
+                        std::vector<uint8_t>(1u, 0u),
+                        sizeof(LivoxEncryptFirmwareTail)),
+        "oversized firmware fixture is written");
+  Check(!firmware.Open(oversized.path().c_str()),
+        "an oversized declared payload is rejected");
+  Check(firmware.data_ == nullptr && firmware.file_size_ == 0 &&
+            firmware.header_.firmware_length == 0,
+        "failed replacement clears the previously accepted payload");
+
+  ScopedFirmwareFile truncated_payload("truncated_payload");
+  Check(truncated_payload.Write(3u, std::vector<uint8_t>(2u, 0u),
+                                sizeof(LivoxEncryptFirmwareTail)),
+        "truncated payload fixture is written");
+  Check(!firmware.Open(truncated_payload.path().c_str()) &&
+            firmware.data_ == nullptr,
+        "a one-byte payload truncation is rejected without exposed data");
+
+  ScopedFirmwareFile truncated_tail("truncated_tail");
+  Check(truncated_tail.Write(3u, payload,
+                             sizeof(LivoxEncryptFirmwareTail) - 1u),
+        "truncated tail fixture is written");
+  Check(!firmware.Open(truncated_tail.path().c_str()) &&
+            firmware.data_ == nullptr,
+        "a one-byte tail truncation is rejected without exposed data");
+
+  ScopedFirmwareFile trailing("trailing");
+  Check(trailing.Write(3u, payload, sizeof(LivoxEncryptFirmwareTail), 1u),
+        "trailing-byte firmware fixture is written");
+  Check(!firmware.Open(trailing.path().c_str()) && firmware.data_ == nullptr,
+        "a package with trailing bytes is rejected");
+
+  ScopedFirmwareFile empty("empty");
+  Check(empty.Write(0u, std::vector<uint8_t>(1u, 0u),
+                    sizeof(LivoxEncryptFirmwareTail)),
+        "empty firmware fixture is written");
+  Check(!firmware.Open(empty.path().c_str()) && firmware.data_ == nullptr,
+        "a zero-length declared payload is rejected");
+
+  Check(firmware.Open(valid.path().c_str()),
+        "a valid package remains accepted after rejected replacements");
+  Check(firmware.data_ != nullptr &&
+            std::memcmp(firmware.data_, payload.data(), payload.size()) == 0,
+        "reopened valid firmware preserves every payload byte");
 }
 
 void QueueCallback(PendingCommand command,
@@ -178,6 +289,8 @@ void CheckCommandSubmissionFailures(Firmware& firmware) {
 }  // namespace
 
 int main() {
+  CheckFirmwarePackageValidation();
+
   Firmware firmware;
   firmware.header_.firmware_length = 1;
   firmware.data_ = new uint8_t[1]();
