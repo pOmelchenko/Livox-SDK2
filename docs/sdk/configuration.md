@@ -102,8 +102,17 @@ more data; disabling capture releases unwritten reservations, while bytes
 already written remain charged.
 
 Log data can be sensitive and can consume substantial storage. Use an explicit
-directory with suitable access controls and retention. Do not commit generated
-logs or local paths.
+directory with suitable access controls and retention. On POSIX systems,
+SDK-created diagnostic directories use mode `0700` and diagnostic files use
+mode `0600`; the writer rejects symbolic-link path components and refuses
+non-regular, differently owned, or multiply linked file targets. Existing
+single-link regular files owned by the SDK process remain appendable but are
+tightened to `0600`. Configure a real directory owned by the SDK process;
+on macOS, use the real `/private/...` path for temporary directories exposed
+through the `/var` symbolic link. Ancestor traversal needs search permission,
+not permission to list each ancestor, on Linux and macOS. Arrange any
+intentionally wider sharing outside the writer. Do not commit generated logs
+or local paths.
 
 ## Review checklist
 

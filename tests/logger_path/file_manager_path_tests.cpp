@@ -12,6 +12,11 @@
 #include <string>
 #include <vector>
 
+#ifndef WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -99,7 +104,7 @@ void TestNativeFilesystem() {
   const auto unique =
       std::chrono::high_resolution_clock::now().time_since_epoch().count();
   const fs::path base =
-      fs::temp_directory_path() /
+      fs::canonical(fs::temp_directory_path()) /
       ("livox_sdk2_logger_path_" + std::to_string(unique));
   const fs::path nested = base / "nested" / "leaf";
 
@@ -158,11 +163,165 @@ void TestNativeFilesystem() {
   Expect(!cleanup_error, "temporary directory cleanup");
 }
 
+#ifndef WIN32
+mode_t Permissions(const fs::path& path) {
+  struct stat status = {};
+  return stat(path.c_str(), &status) == 0 ? status.st_mode & 0777 : 0;
+}
+
+void TestPrivateDiagnosticOutput() {
+  const auto unique =
+      std::chrono::high_resolution_clock::now().time_since_epoch().count();
+  const fs::path base =
+      fs::canonical(fs::temp_directory_path()) /
+      ("livox_sdk2_private_diagnostics_" + std::to_string(unique));
+  const fs::path diagnostic_dir = base / "diagnostics";
+
+  const mode_t original_mask = umask(0);
+  const bool directory_created =
+      livox::lidar::MakeDirecotory(diagnostic_dir.string());
+  umask(original_mask);
+  Expect(directory_created, "diagnostic directory should be created");
+  Expect(Permissions(diagnostic_dir) == 0700,
+         "diagnostic directory should be private under a permissive umask");
+  Expect(chmod(diagnostic_dir.c_str(), 0777) == 0,
+         "test should widen the existing diagnostic directory");
+  Expect(livox::lidar::MakeDirecotory(diagnostic_dir.string()),
+         "owned diagnostic directory should reopen");
+  Expect(Permissions(diagnostic_dir) == 0700,
+         "existing diagnostic directory should be tightened to private mode");
+
+  const fs::path diagnostic_file = diagnostic_dir / "capture.dat";
+  const mode_t file_mask = umask(0);
+  std::FILE* file =
+      livox::lidar::OpenDiagnosticFile(diagnostic_file.string());
+  umask(file_mask);
+  Expect(file != nullptr, "diagnostic file should be created");
+  if (file != nullptr) {
+    Expect(std::fwrite("a", 1, 1, file) == 1,
+           "diagnostic file should accept ordinary data");
+    std::fclose(file);
+  }
+  Expect(Permissions(diagnostic_file) == 0600,
+         "diagnostic file should be private under a permissive umask");
+
+  Expect(chmod(diagnostic_file.c_str(), 0666) == 0,
+         "test should widen the existing diagnostic file");
+  file = livox::lidar::OpenDiagnosticFile(diagnostic_file.string());
+  Expect(file != nullptr, "owned regular diagnostic file should reopen");
+  if (file != nullptr) {
+    Expect(std::fwrite("b", 1, 1, file) == 1,
+           "reopened diagnostic file should preserve append behavior");
+    std::fclose(file);
+  }
+  Expect(Permissions(diagnostic_file) == 0600,
+         "reopened diagnostic file should be tightened to private mode");
+  Expect(fs::file_size(diagnostic_file) == 2,
+         "reopened diagnostic file should retain existing data");
+
+  const fs::path target = diagnostic_dir / "target.dat";
+  std::ofstream(target).put('x');
+  const fs::path link = diagnostic_dir / "capture-link.dat";
+  fs::create_symlink(target, link);
+  file = livox::lidar::OpenDiagnosticFile(link.string());
+  Expect(file == nullptr, "diagnostic file symlink should be rejected");
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+  Expect(fs::file_size(target) == 1,
+         "rejected diagnostic symlink should not modify its target");
+
+  const fs::path hard_link = diagnostic_dir / "capture-hard-link.dat";
+  fs::create_hard_link(target, hard_link);
+  file = livox::lidar::OpenDiagnosticFile(hard_link.string());
+  Expect(file == nullptr,
+         "multiply linked diagnostic target should be rejected");
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+  Expect(fs::file_size(target) == 1,
+         "rejected diagnostic hard link should not modify its target");
+
+  const fs::path linked_directory = base / "linked-diagnostics";
+  fs::create_directory_symlink(diagnostic_dir, linked_directory);
+  file = livox::lidar::OpenDiagnosticFile(
+      (linked_directory / "through-link.dat").string());
+  Expect(file == nullptr,
+         "diagnostic path with a symlink component should be rejected");
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+
+  const fs::path directory_target = diagnostic_dir / "not-a-file";
+  fs::create_directory(directory_target);
+  file = livox::lidar::OpenDiagnosticFile(directory_target.string());
+  Expect(file == nullptr, "non-regular diagnostic target should be rejected");
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+
+  std::error_code cleanup_error;
+  fs::remove_all(base, cleanup_error);
+  Expect(!cleanup_error, "private diagnostic cleanup");
+}
+
+void TestSearchableDiagnosticAncestors() {
+  if (geteuid() == 0) {
+    std::cout << "SKIPPED: directory search permissions require a non-root user"
+              << std::endl;
+    return;
+  }
+
+  const auto unique =
+      std::chrono::high_resolution_clock::now().time_since_epoch().count();
+  const fs::path base = fs::canonical(fs::temp_directory_path()) /
+      ("livox_sdk2_searchable_diagnostics_" + std::to_string(unique));
+  const fs::path ancestor = base / "search-only";
+  fs::create_directories(ancestor);
+  Expect(chmod(ancestor.c_str(), 0300) == 0,
+         "test ancestor should allow writing and search without reading");
+  Expect(access(ancestor.c_str(), R_OK) != 0,
+         "test ancestor must not be readable by the test user");
+
+  const fs::path diagnostic_dir = ancestor / "diagnostics";
+  Expect(livox::lidar::MakeDirecotory(diagnostic_dir.string()),
+         "diagnostic directory should be created below a search-only ancestor");
+  Expect(Permissions(diagnostic_dir) == 0700,
+         "directory below a search-only ancestor should remain private");
+
+  std::FILE* file = livox::lidar::OpenDiagnosticFile(
+      (diagnostic_dir / "capture.dat").string());
+  Expect(file != nullptr,
+         "diagnostic file should open below a search-only ancestor");
+  if (file != nullptr) {
+    std::fclose(file);
+  }
+
+  const fs::path original_current = fs::current_path();
+  fs::current_path(ancestor);
+  Expect(livox::lidar::MakeDirecotory("relative-diagnostics"),
+         "search-only current directory should allow relative diagnostics");
+  fs::current_path(original_current);
+  Expect(Permissions(ancestor) == 0300,
+         "traversal must preserve existing ancestor permissions");
+
+  Expect(chmod(ancestor.c_str(), 0700) == 0,
+         "restore ancestor read permission for cleanup");
+  std::error_code cleanup_error;
+  fs::remove_all(base, cleanup_error);
+  Expect(!cleanup_error, "searchable diagnostic cleanup");
+}
+#endif
+
 }  // namespace
 
 int main() {
   TestPathPlans();
   TestPlanStorageIsLinear();
   TestNativeFilesystem();
+#ifndef WIN32
+  TestPrivateDiagnosticOutput();
+  TestSearchableDiagnosticAncestors();
+#endif
   return failures == 0 ? 0 : 1;
 }

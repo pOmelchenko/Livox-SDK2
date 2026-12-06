@@ -25,6 +25,7 @@
 #include "debug_point_cloud_handler.h"
 
 #include "FastCRC/FastCRC.h"
+#include "logger_handler/file_manager.h"
 #include "spdlog/fmt/fmt.h"
 
 #include <algorithm>
@@ -271,7 +272,7 @@ void DebugPointCloudHandler::WriteData() {
                  handle_, GetCurrentSystemTime().c_str());
         file_name_ = name_buf;
         std::string full_path = file_path_ + "/" + file_name_;
-        file_handle_ = std::fopen(full_path.c_str(), "ab");
+        file_handle_ = OpenDiagnosticFile(full_path);
         if (!file_handle_) {
           LOG_ERROR("Failed to open {} for writing", full_path);
           write_success = false;
