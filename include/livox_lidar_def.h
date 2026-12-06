@@ -25,6 +25,7 @@
 #ifndef LIVOX_LIDAR_DEF_H_
 #define LIVOX_LIDAR_DEF_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define kMaxLidarCount 32
@@ -641,6 +642,16 @@ typedef void(*LivoxLidarInfoCallback)(const uint32_t handle, const uint8_t dev_t
  * @param client_data            user data associated with the command.
  */
 typedef void(*LivoxLidarInfoChangeCallback)(const uint32_t handle, const LivoxLidarInfo* info, void* client_data);
+
+/**
+ * Application decision for a device found outside an exact lidar_ip configuration.
+ * The handle is the source IPv4 address in network byte order. The device type and
+ * serial number are untrusted discovery data; approve only after matching them to
+ * an operator-controlled inventory. The serial_number pointer is valid only for
+ * the duration of the callback.
+ */
+typedef bool(*LivoxLidarDeviceAdmissionCallback)(const uint32_t handle,
+    const uint8_t dev_type, const char* serial_number, void* client_data);
 
 typedef void (*QueryLivoxLidarInternalInfoCallback)(livox_status status, uint32_t handle,
         LivoxLidarDiagInternalInfoResponse* response, void* client_data);

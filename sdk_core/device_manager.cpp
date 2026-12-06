@@ -49,6 +49,8 @@ DeviceManager::DeviceManager()
       lidars_cfg_ptr_(nullptr),
       custom_lidars_cfg_ptr_(nullptr),
       lidar_logger_cfg_ptr_(nullptr),
+      device_admission_cb_(nullptr),
+      device_admission_client_data_(nullptr),
       detection_socket_(-1),
       detection_broadcast_socket_(-1),
       cmd_io_thread_(nullptr),
@@ -514,6 +516,77 @@ void DeviceManager::Detection() {
   }
 }
 
+void DeviceManager::SetDeviceAdmissionCallback(
+    LivoxLidarDeviceAdmissionCallback cb, void* client_data) {
+  std::lock_guard<std::mutex> lock(admission_mutex_);
+  device_admission_cb_ = cb;
+  device_admission_client_data_ = client_data;
+}
+
+bool DeviceManager::AdmitDiscoveredLidar(
+    uint32_t handle, const DetectionData& detection_data,
+    const std::string& serial_number) {
+  uint32_t advertised_handle = 0;
+  memcpy(&advertised_handle, detection_data.lidar_ip,
+      sizeof(advertised_handle));
+  if (handle == 0 || advertised_handle != handle) {
+    return false;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(admission_mutex_);
+    const auto admitted = admitted_lidars_.find(handle);
+    if (admitted != admitted_lidars_.end()) {
+      return admitted->second.dev_type == detection_data.dev_type &&
+          admitted->second.serial_number == serial_number;
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(routing_mutex_);
+    const auto configured = custom_lidars_cfg_map_.find(handle);
+    if (configured != custom_lidars_cfg_map_.end()) {
+      return configured->second.device_type == detection_data.dev_type;
+    }
+    if (!is_view_ &&
+        type_lidars_cfg_map_.find(detection_data.dev_type) ==
+            type_lidars_cfg_map_.end()) {
+      return false;
+    }
+  }
+
+  LivoxLidarDeviceAdmissionCallback callback = nullptr;
+  void* client_data = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(admission_mutex_);
+    callback = device_admission_cb_;
+    client_data = device_admission_client_data_;
+  }
+  if (callback == nullptr ||
+      !callback(handle, detection_data.dev_type, serial_number.c_str(),
+          client_data)) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(admission_mutex_);
+  const auto inserted = admitted_lidars_.emplace(
+      handle, AdmittedLidarIdentity{detection_data.dev_type, serial_number});
+  return inserted.second ||
+      (inserted.first->second.dev_type == detection_data.dev_type &&
+       inserted.first->second.serial_number == serial_number);
+}
+
+bool DeviceManager::IsLidarAdmitted(uint32_t handle) {
+  {
+    std::lock_guard<std::mutex> lock(admission_mutex_);
+    if (admitted_lidars_.find(handle) != admitted_lidars_.end()) {
+      return true;
+    }
+  }
+  std::lock_guard<std::mutex> lock(routing_mutex_);
+  return custom_lidars_cfg_map_.find(handle) != custom_lidars_cfg_map_.end();
+}
+
 void DeviceManager::OnData(socket_t sock, void *client_data) {
   struct sockaddr addr;
   int addrlen = sizeof(addr);
@@ -539,6 +612,36 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
   }
 
   if (lidar_ip == detection_host_ip_) {
+    return;
+  }
+
+  detail::ParsedDetectionData parsed_detection;
+  bool accepted_discovery = false;
+  if (port == kDetectionPort) {
+    CommPacket packet;
+    memset(&packet, 0, sizeof(packet));
+    if (comm_port_->ParseCommStream((uint8_t*)(buf.get()), size, &packet) &&
+        packet.cmd_id == kCommandIDLidarSearch) {
+      if (packet.cmd_type != kCommandTypeAck ||
+          packet.sender_type != kLidarSend) {
+        return;
+      }
+      const detail::DetectionDataStatus status =
+          detail::ParseDetectionData(packet, parsed_detection);
+      if (status == detail::DetectionDataStatus::kMalformed) {
+        return;
+      }
+      if (status == detail::DetectionDataStatus::kAccepted) {
+        if (!AdmitDiscoveredLidar(handle, parsed_detection.data,
+              parsed_detection.serial_number)) {
+          return;
+        }
+        accepted_discovery = true;
+      }
+    }
+  }
+
+  if (!IsLidarAdmitted(handle)) {
     return;
   }
 
@@ -595,23 +698,8 @@ void DeviceManager::OnData(socket_t sock, void *client_data) {
     return;
   }
 
-  // parse the device type info from config_ptr and add to custom_lidars_cfg_map_
-  if (port != kDetectionPort) {
-    return;
-  }
-
-  CommPacket packet;
-  memset(&packet, 0, sizeof(packet));
-  if (!(comm_port_->ParseCommStream((uint8_t*)(buf.get()), size, &packet))) {
-    LOG_INFO("Parse Command Stream failed.");
-    return;
-  }
-  if (packet.cmd_id != kCommandIDLidarSearch) {
-    return;
-  }
-  detail::ParsedDetectionData parsed_detection;
-  if (detail::ParseDetectionData(packet, parsed_detection) !=
-      detail::DetectionDataStatus::kAccepted) {
+  // A type-wide configuration can create a route only after explicit admission.
+  if (!accepted_discovery) {
     return;
   }
   AddDetectedRoute(handle, parsed_detection.data.dev_type, lidar_ip);
@@ -1015,6 +1103,13 @@ void DeviceManager::Destory() {
   {
     std::lock_guard<std::mutex> lock(lidars_dev_type_mutex_);
     lidars_dev_type_.clear();
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(admission_mutex_);
+    admitted_lidars_.clear();
+    device_admission_cb_ = nullptr;
+    device_admission_client_data_ = nullptr;
   }
 
   is_view_ = false;

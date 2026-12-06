@@ -141,6 +141,11 @@ bool LivoxLidarSdkStart() {
   return true;
 }
 
+void SetLivoxLidarDeviceAdmissionCallback(
+    LivoxLidarDeviceAdmissionCallback cb, void* client_data) {
+  DeviceManager::GetInstance().SetDeviceAdmissionCallback(cb, client_data);
+}
+
 void SaveLivoxLidarSdkLoggerFile() {
   is_save_log_file = true;
 }
