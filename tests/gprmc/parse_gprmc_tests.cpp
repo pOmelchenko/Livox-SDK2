@@ -29,7 +29,7 @@ void ExpectTimestamp(const char* label, const std::string& sentence,
 }  // namespace
 
 int main() {
-  // CTest supplies TZ=UTC0. Refresh the CRT timezone cache on both platforms.
+  // Refresh the CRT timezone cache after CTest sets TZ.
 #ifdef _WIN32
   _tzset();
 #else
