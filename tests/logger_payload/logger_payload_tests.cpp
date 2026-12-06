@@ -304,7 +304,7 @@ int main() {
 
   const auto unique =
       std::chrono::high_resolution_clock::now().time_since_epoch().count();
-  const fs::path base = fs::temp_directory_path() /
+  const fs::path base = fs::canonical(fs::temp_directory_path()) /
       ("livox_logger_payload_" + std::to_string(unique));
 
   std::shared_ptr<livox::lidar::LivoxLidarLoggerCfg> config =

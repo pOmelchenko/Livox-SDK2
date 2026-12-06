@@ -154,11 +154,9 @@ bool LoggerManager::InitLoggerSavePath(std::string log_root_path) {
     return false;
   }
   std::string log_root_dir = log_root_path + (log_root_path.back() == '/' ? "" : "/") + "lidar_log/";
-  if (access(log_root_dir.c_str(), 0) != EXIT_SUCCESS) {
-    if (!MakeDirecotory(log_root_dir)) {
-      LOG_ERROR("Can't Create Dir {}", log_root_dir);
-      return false;
-    }
+  if (!MakeDirecotory(log_root_dir)) {
+    LOG_ERROR("Can't Create Dir {}", log_root_dir);
+    return false;
   }
   log_root_path_ = log_root_dir;
   return true;

@@ -25,10 +25,11 @@
 #ifndef LIVOX_FILE_MANAGER_
 #define LIVOX_FILE_MANAGER_
 
+#include <cstdio>
+#include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
-#include <map>
-#include <cstdint>
 
 namespace livox {
 namespace lidar {
@@ -43,6 +44,7 @@ bool StoreFileName(const char* filename, std::multimap<std::string, std::string>
 bool DeleteHidFiles(const std::string& dir_name);
 
 bool MakeDirecotory(std::string dir);
+std::FILE* OpenDiagnosticFile(const std::string& path);
 
 bool IsDirectoryExits(std::string dir);
 

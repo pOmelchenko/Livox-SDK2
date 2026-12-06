@@ -30,6 +30,7 @@
   #include <sys/stat.h>
 #else
   #include <dirent.h>
+  #include <fcntl.h>
   #include <sys/stat.h>
   #include <sys/types.h>
   #include <unistd.h>
@@ -53,30 +54,131 @@ namespace {
 uint64_t CombineFileSize(DWORD high, DWORD low) {
   return (static_cast<uint64_t>(high) << 32) | low;
 }
-#endif
 
 bool IsDirectory(const std::string& path) {
-#ifdef WIN32
   struct _stat status = {};
   return _stat(path.c_str(), &status) == 0 &&
          (status.st_mode & _S_IFDIR) != 0;
-#else
-  struct stat status = {};
-  return stat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode);
-#endif
 }
 
 bool CreateDirectoryComponent(const std::string& path) {
   if (IsDirectory(path)) {
     return true;
   }
-#ifdef WIN32
   const int result = mkdir(path.c_str());
-#else
-  const int result = mkdir(path.c_str(), 0777);
-#endif
   return result == 0 || (errno == EEXIST && IsDirectory(path));
 }
+#else
+constexpr mode_t kPrivateDirectoryMode = S_IRWXU;
+constexpr mode_t kPrivateFileMode = S_IRUSR | S_IWUSR;
+
+class ScopedDescriptor {
+ public:
+  explicit ScopedDescriptor(int descriptor = -1)
+      : descriptor_(descriptor) {}
+
+  ~ScopedDescriptor() {
+    Reset();
+  }
+
+  ScopedDescriptor(const ScopedDescriptor&) = delete;
+  ScopedDescriptor& operator=(const ScopedDescriptor&) = delete;
+
+  int get() const {
+    return descriptor_;
+  }
+
+  int Release() {
+    const int descriptor = descriptor_;
+    descriptor_ = -1;
+    return descriptor;
+  }
+
+  void Reset(int descriptor = -1) {
+    if (descriptor_ >= 0) {
+      close(descriptor_);
+    }
+    descriptor_ = descriptor;
+  }
+
+ private:
+  int descriptor_;
+};
+
+int OpenDirectoryAt(int parent, const std::string& component,
+                    bool for_restriction = false) {
+  // Traversal only needs search permission, not permission to list entries.
+#if defined(O_PATH)
+  const int search_mode = O_PATH;
+#elif defined(O_SEARCH)
+  const int search_mode = O_SEARCH;
+#else
+  const int search_mode = O_RDONLY;
+#endif
+  // O_PATH descriptors cannot be passed to fchmod. Open directories whose
+  // permissions we must restrict with the same readable mode used previously.
+  const int access_mode = for_restriction ? O_RDONLY : search_mode;
+  return openat(parent, component.c_str(),
+                access_mode | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+bool RestrictDirectory(int descriptor) {
+  struct stat status = {};
+  return fstat(descriptor, &status) == 0 && S_ISDIR(status.st_mode) &&
+         status.st_uid == geteuid() &&
+         fchmod(descriptor, kPrivateDirectoryMode) == 0;
+}
+
+bool OpenDirectoryComponents(const detail::DirectoryCreationPlan& plan,
+                             std::size_t component_count,
+                             bool create_missing,
+                             bool restrict_last,
+                             ScopedDescriptor* result) {
+  if (result == nullptr || component_count > plan.components.size()) {
+    return false;
+  }
+
+  ScopedDescriptor current(OpenDirectoryAt(
+      AT_FDCWD, plan.creation_prefix.empty() ? "." : "/"));
+  if (current.get() < 0) {
+    return false;
+  }
+
+  for (std::size_t index = 0; index < component_count; ++index) {
+    const std::string& component = plan.components[index];
+    const bool restrict_existing =
+        restrict_last && index + 1 == component_count;
+    int next = OpenDirectoryAt(current.get(), component, restrict_existing);
+    bool require_private_component = false;
+    if (next < 0 && create_missing && errno == ENOENT) {
+      require_private_component = true;
+      const int create_result =
+          mkdirat(current.get(), component.c_str(), kPrivateDirectoryMode);
+      if (create_result != 0 && errno != EEXIST) {
+        return false;
+      }
+      next = OpenDirectoryAt(current.get(), component, true);
+    }
+    if (next < 0) {
+      return false;
+    }
+    current.Reset(next);
+
+    if ((require_private_component || restrict_existing) &&
+        !RestrictDirectory(current.get())) {
+      return false;
+    }
+  }
+
+  result->Reset(current.Release());
+  return true;
+}
+
+bool IsDirectory(const std::string& path) {
+  struct stat status = {};
+  return lstat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode);
+}
+#endif
 
 }  // namespace
 
@@ -420,6 +522,7 @@ bool MakeDirecotory(std::string dir) {
       !IsDirectory(plan.required_existing_root)) {
     return false;
   }
+#ifdef WIN32
   std::string current = plan.creation_prefix;
   for (const auto& component : plan.components) {
     if (!current.empty() && current.back() != '/' &&
@@ -433,10 +536,57 @@ bool MakeDirecotory(std::string dir) {
     }
   }
   return IsDirectory(plan.normalized_path);
+#else
+  ScopedDescriptor directory;
+  return OpenDirectoryComponents(plan, plan.components.size(), true, true,
+                                 &directory);
+#endif
+}
+
+std::FILE* OpenDiagnosticFile(const std::string& path) {
+#ifdef WIN32
+  return std::fopen(path.c_str(), "ab");
+#else
+  detail::DirectoryCreationPlan plan;
+  if (!detail::BuildDirectoryCreationPlan(
+          path, detail::DirectoryPathStyle::kUnix, &plan) ||
+      plan.components.empty()) {
+    return nullptr;
+  }
+
+  ScopedDescriptor directory;
+  if (!OpenDirectoryComponents(plan, plan.components.size() - 1, false,
+                               false, &directory)) {
+    return nullptr;
+  }
+
+  const std::string& filename = plan.components.back();
+  ScopedDescriptor file(openat(
+      directory.get(), filename.c_str(),
+      O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC,
+      kPrivateFileMode));
+  if (file.get() < 0) {
+    return nullptr;
+  }
+
+  struct stat status = {};
+  if (fstat(file.get(), &status) != 0 || !S_ISREG(status.st_mode) ||
+      status.st_uid != geteuid() || status.st_nlink != 1 ||
+      fchmod(file.get(), kPrivateFileMode) != 0) {
+    return nullptr;
+  }
+
+  const int descriptor = file.Release();
+  std::FILE* stream = fdopen(descriptor, "ab");
+  if (stream == nullptr) {
+    close(descriptor);
+  }
+  return stream;
+#endif
 }
 
 bool IsDirectoryExits(std::string dir) {
-  return access(dir.c_str(), 0) == EXIT_SUCCESS;
+  return IsDirectory(dir);
 }
 
 } // namespace lidar

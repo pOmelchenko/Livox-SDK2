@@ -252,14 +252,12 @@ void LoggerHandler::CreateFile(const WriteBuffer& write_buff) {
   std::string current_time_str = GetCurFormatTime();
   uint8_t log_type = write_buff.log_type;
   log_branch_path_[log_type] = log_root_path_ + (log_root_path_.back() == '/' ? "" : "/") + "type_" + std::to_string(log_type);
-  if (!IsDirectoryExits(log_branch_path_[log_type])) {
-    if (!MakeDirecotory(log_branch_path_[log_type])) {
-      LOG_ERROR("Can't Create Dir {}", log_branch_path_[log_type]);
-      ReleaseDisk(log_type, write_buff.data_length);
-      ReleaseFile(log_type);
-      accepting_.store(false);
-      return;
-    }
+  if (!MakeDirecotory(log_branch_path_[log_type])) {
+    LOG_ERROR("Can't Create Dir {}", log_branch_path_[log_type]);
+    ReleaseDisk(log_type, write_buff.data_length);
+    ReleaseFile(log_type);
+    accepting_.store(false);
+    return;
   }
 
   // The handling of the four given scenarios has already been included.
@@ -279,7 +277,7 @@ void LoggerHandler::CreateFile(const WriteBuffer& write_buff) {
   std::string file_path = log_branch_path_[log_type] + "/" +
                           current_files_[log_type].file_name;
   LOG_INFO("file path : {}", file_path);
-  current_files_[log_type].fp = std::fopen(file_path.c_str(), "ab");
+  current_files_[log_type].fp = OpenDiagnosticFile(file_path);
   if (current_files_[log_type].fp) {
     if (!WritePayload(write_buff, current_files_[log_type].fp)) {
       FinalizeFile(log_type);
