@@ -42,7 +42,7 @@ bool MultipleIOEpoll::PollCreate(int size) {
   if (epoll_fd_ < 0) {
     return false;
   }
-  pollset_.reset(new struct epoll_event[size]);
+  pollset_.reset(new struct epoll_event[max_poll_size_]);
   WakeUpInit();
   return true;
 }
