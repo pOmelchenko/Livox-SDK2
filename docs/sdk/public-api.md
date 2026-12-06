@@ -96,6 +96,10 @@ product documentation determines device semantics.
 UTC. The SDK sends the whole-second timestamp as nanoseconds since the Unix
 epoch, independent of the host time zone.
 
+In the state JSON delivered to the callback registered with
+`SetLivoxLidarInfoCallback`, `install_attitude.x_mm`, `install_attitude.y_mm`
+and `install_attitude.z_mm` are signed 32-bit integers in millimetres.
+
 During a firmware upgrade, the SDK reports a terminal result after the
 corresponding progress callback returns. If an upgrade worker cannot start
 or a command submission fails without delivering a callback, the device's

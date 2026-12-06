@@ -573,11 +573,11 @@ void ParseLidarStateInfo::LivoxLidarStateInfoToJson(const DirectLidarStateInfo& 
     write.Key("yaw_deg");
     write.Double(info.install_attitude.yaw_deg);
     write.Key("x_mm");
-    write.Uint(info.install_attitude.x);
+    write.Int(info.install_attitude.x);
     write.Key("y_mm");
-    write.Uint(info.install_attitude.y);
+    write.Int(info.install_attitude.y);
     write.Key("z_mm");
-    write.Uint(info.install_attitude.z);
+    write.Int(info.install_attitude.z);
     write.EndObject();
   }
   
