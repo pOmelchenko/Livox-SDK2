@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <condition_variable>
 #include <cstdint>
@@ -333,6 +334,202 @@ void CheckRebootTimeoutFailure(Firmware& firmware) {
   }
 }
 
+void CheckNoPendingCommand(const char* message) {
+  std::lock_guard<std::mutex> lock(pending_mutex);
+  Check(!pending_callback && pending_command == PendingCommand::kNone, message);
+}
+
+// The progress-stall policy allows five minutes without a new high-water mark.
+const int64_t kProgressStallAllowanceMs = 300000;
+
+class FakeUpgradeClock {
+ public:
+  LivoxLidarUpgrader::Clock::time_point Now() const {
+    return LivoxLidarUpgrader::Clock::time_point(
+        std::chrono::milliseconds(elapsed_ms_.load()));
+  }
+
+  void Set(int64_t elapsed_ms) { elapsed_ms_.store(elapsed_ms); }
+  void Advance(int64_t elapsed_ms) { elapsed_ms_.fetch_add(elapsed_ms); }
+
+ private:
+  std::atomic<int64_t> elapsed_ms_{0};
+};
+
+void CheckBusyReplyLimit(Firmware& firmware, bool finish_with_erase) {
+  std::atomic<int> timeout_events{0};
+  LivoxLidarUpgrader upgrader(firmware, kHandle);
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    if (state.state == kLivoxLidarEventTimeout) {
+      ++timeout_events;
+    }
+  });
+  Check(upgrader.StartUpgradeLivoxLidar(), "worker starts for busy reply limit");
+  LivoxLidarStartUpgradeResponse response = {};
+  response.ret_code = kSystemIsNotReady;
+  for (uint32_t i = 0; i < kGeneralTryCountLimit; ++i) {
+    auto callback = TakeCallback(PendingCommand::kStart);
+    if (finish_with_erase && i + 1u == kGeneralTryCountLimit) {
+      response.ret_code = EraseFirmware;
+    }
+    Deliver(callback, &response);
+    if (i + 1u < kGeneralTryCountLimit) {
+      Check(!upgrader.IsUpgradeError(), "the nonterminal start budget remains available");
+      if (upgrader.IsUpgradeError()) {
+        return;
+      }
+    }
+  }
+  Check(upgrader.IsUpgradeError(), "busy and erase replies share the terminal retry limit");
+  Check(timeout_events.load() == 1, "the nonterminal start limit reports one timeout");
+  CheckNoPendingCommand("exhausted busy or erase replies do not queue another start");
+}
+
+void ReachProgressPolling(LivoxLidarUpgrader* upgrader,
+                          std::shared_ptr<CommandCallback>* callback,
+                          FakeUpgradeClock* clock = nullptr,
+                          int64_t transfer_duration_ms = 0) {
+  Check(upgrader->StartUpgradeLivoxLidar(), "worker starts for progress checks");
+  *callback = TakeCallback(PendingCommand::kStart);
+  LivoxLidarStartUpgradeResponse start_response = {};
+  Deliver(*callback, &start_response);
+  *callback = TakeCallback(PendingCommand::kTransfer);
+  if (clock) {
+    clock->Advance(transfer_duration_ms);
+  }
+  LivoxLidarXferFirmwareResponse transfer_response = {};
+  Deliver(*callback, &transfer_response);
+  *callback = TakeCallback(PendingCommand::kCompleteTransfer);
+  LivoxLidarCompleteXferFirmwareResponse complete_response = {};
+  Deliver(*callback, &complete_response);
+  *callback = TakeCallback(PendingCommand::kProgress);
+}
+
+void CheckRapidProgressReplies(Firmware& firmware) {
+  FakeUpgradeClock clock;
+  std::atomic<int> timeout_events{0};
+  LivoxLidarUpgrader upgrader(firmware, kHandle, [&]() { return clock.Now(); });
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    if (state.state == kLivoxLidarEventTimeout) {
+      ++timeout_events;
+    }
+  });
+  std::shared_ptr<CommandCallback> callback;
+  ReachProgressPolling(&upgrader, &callback, &clock, 2 * kProgressStallAllowanceMs);
+  LivoxLidarGetUpgradeProgressResponse response = {};
+  for (uint32_t i = 0; i < 50; ++i) {
+    Deliver(callback, &response);
+    Check(!upgrader.IsUpgradeError(),
+          "rapid unchanged progress remains valid after a long transfer");
+    if (upgrader.IsUpgradeError()) {
+      return;
+    }
+    callback = TakeCallback(PendingCommand::kProgress);
+  }
+
+  clock.Advance(kProgressStallAllowanceMs - 1);
+  response.progress = 25;
+  Deliver(callback, &response);
+  callback = TakeCallback(PendingCommand::kProgress);
+  clock.Advance(kProgressStallAllowanceMs - 1);
+  response.progress = 100;
+  Deliver(callback, &response);
+  callback = TakeCallback(PendingCommand::kReboot);
+  LivoxLidarRebootResponse reboot_response = {};
+  Deliver(callback, &reboot_response);
+
+  Check(upgrader.IsUpgradeComplete() && !upgrader.IsUpgradeError(),
+        "rapid repeated replies followed by advancing progress finish successfully");
+  Check(timeout_events.load() == 0, "healthy progress does not report a timeout");
+  CheckNoPendingCommand("successful completion leaves no further command");
+}
+
+void CheckProgressStallDeadline(Firmware& firmware, bool advance_progress) {
+  FakeUpgradeClock clock;
+  std::atomic<int> timeout_events{0};
+  LivoxLidarUpgrader upgrader(firmware, kHandle, [&]() { return clock.Now(); });
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    if (state.state == kLivoxLidarEventTimeout) {
+      ++timeout_events;
+    }
+  });
+  std::shared_ptr<CommandCallback> callback;
+  ReachProgressPolling(&upgrader, &callback);
+  LivoxLidarGetUpgradeProgressResponse response = {};
+  int64_t deadline_ms = kProgressStallAllowanceMs;
+
+  if (advance_progress) {
+    clock.Set(kProgressStallAllowanceMs - 1);
+    response.progress = 25;
+    Deliver(callback, &response);
+    callback = TakeCallback(PendingCommand::kProgress);
+    deadline_ms = 2 * kProgressStallAllowanceMs - 1;
+
+    clock.Set(kProgressStallAllowanceMs);
+    response.progress = 10;
+    Deliver(callback, &response);
+    Check(!upgrader.IsUpgradeError(), "a new progress maximum refreshes the stall deadline");
+    if (upgrader.IsUpgradeError()) {
+      return;
+    }
+    callback = TakeCallback(PendingCommand::kProgress);
+    response.progress = 25;
+  }
+
+  clock.Set(deadline_ms - 1);
+  Deliver(callback, &response);
+  Check(!upgrader.IsUpgradeError(), "unchanged progress is allowed until the stall deadline");
+  if (upgrader.IsUpgradeError()) {
+    return;
+  }
+  callback = TakeCallback(PendingCommand::kProgress);
+  clock.Set(deadline_ms);
+  Deliver(callback, &response);
+  Check(upgrader.IsUpgradeError() && !upgrader.IsUpgradeComplete(),
+        "unchanged or recovered progress times out exactly at the stall deadline");
+  Deliver(callback, &response);
+  Check(timeout_events.load() == 1, "stalled progress publishes one terminal timeout");
+  CheckNoPendingCommand("a progress timeout does not queue another poll or reboot");
+}
+
+void CheckOverallDeadline(Firmware& firmware, bool during_progress,
+                          uint8_t reported_progress = 0) {
+  FakeUpgradeClock clock;
+  std::atomic<int> timeout_events{0};
+  std::atomic<int> reinit_events{0};
+  LivoxLidarUpgrader upgrader(firmware, kHandle, [&]() { return clock.Now(); });
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    if (state.state == kLivoxLidarEventTimeout) {
+      ++timeout_events;
+    } else if (state.state == kLivoxLidarEventReinit) {
+      ++reinit_events;
+    }
+  });
+  std::shared_ptr<CommandCallback> callback;
+  if (during_progress) {
+    ReachProgressPolling(&upgrader, &callback);
+  } else {
+    Check(upgrader.StartUpgradeLivoxLidar(), "worker starts for overall deadline");
+    callback = TakeCallback(PendingCommand::kStart);
+  }
+  // One day exceeds the total budget for this one-byte firmware fixture.
+  clock.Set(24 * 60 * 60 * 1000);
+  if (during_progress) {
+    LivoxLidarGetUpgradeProgressResponse response = {};
+    response.progress = reported_progress;
+    Deliver(callback, &response);
+  } else {
+    LivoxLidarStartUpgradeResponse response = {};
+    response.ret_code = kSystemIsNotReady;
+    Deliver(callback, &response);
+  }
+  Check(upgrader.IsUpgradeError() && !upgrader.IsUpgradeComplete(),
+        "overall expiry rejects busy replies, advancing progress, and completion");
+  Check(timeout_events.load() == 1 && reinit_events.load() == 0,
+        "overall expiry reports one timeout without successful reinitialization");
+  CheckNoPendingCommand("overall expiry prevents the next command submission");
+}
+
 }  // namespace
 
 int main() {
@@ -397,6 +594,9 @@ int main() {
   callback = TakeCallback(PendingCommand::kProgress);
 
   LivoxLidarGetUpgradeProgressResponse progress_response = {};
+  progress_response.progress = 25;
+  Deliver(callback, &progress_response);
+  callback = TakeCallback(PendingCommand::kProgress);
   progress_response.progress = 100;
   std::thread progress_delivery([&]() { Deliver(callback, &progress_response); });
   std::shared_ptr<CommandCallback> terminal_callback =
@@ -437,6 +637,7 @@ int main() {
       kLivoxLidarEventXferFirmware,
       kLivoxLidarEventCompleteXferFirmware,
       kLivoxLidarEventGetUpgradeProgress,
+      kLivoxLidarEventGetUpgradeProgress,
       kLivoxLidarEventComplete,
       kLivoxLidarEventReinit};
   {
@@ -475,6 +676,16 @@ int main() {
   CheckWorkerCreationFailure(firmware);
   CheckCommandSubmissionFailures(firmware);
   CheckRebootTimeoutFailure(firmware);
+  CheckBusyReplyLimit(firmware, false);
+  CheckBusyReplyLimit(firmware, true);
+  CheckRapidProgressReplies(firmware);
+  CheckProgressStallDeadline(firmware, false);
+  CheckProgressStallDeadline(firmware, true);
+  CheckOverallDeadline(firmware, false);
+  CheckOverallDeadline(firmware, true, 25);
+  CheckOverallDeadline(firmware, true, 100);
+  Check(!duplicate_pending_callback,
+        "all upgrade scenarios keep only one protocol callback pending");
 
   if (failures != 0) {
     std::cerr << failures << " upgrade lifecycle test(s) failed\n";

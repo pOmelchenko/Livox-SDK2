@@ -91,6 +91,18 @@ If every reboot command attempt times out, the upgrade reports
 `kLivoxLidarEventTimeout` and fails. Successful completion still requires an
 acknowledged reboot; exhausting retries is not treated as confirmation.
 
+Each device upgrade also has a steady-clock deadline derived from the accepted
+firmware size and the existing per-command retry budgets. Ten successful
+busy-or-erasing start replies end that device's session with
+`kLivoxLidarEventTimeout`; expiry of the overall deadline produces the same
+result at the next state transition before another command is submitted.
+Progress polling starts a
+five-minute steady-clock stall allowance, renewed only when the reported
+percentage exceeds its previous maximum. Unchanged or decreasing replies
+time out when that allowance expires; rapid replies do not consume it by count.
+Increasing progress and the ordinary successful transfer and acknowledged
+reboot sequence continue normally.
+
 `SetLivoxLidarUpgradeFirmwarePath` accepts a package only when its CRC-valid
 header declares a nonempty payload no larger than 128 MiB and the file contains
 exactly that payload followed by one firmware tail. Truncated packages and

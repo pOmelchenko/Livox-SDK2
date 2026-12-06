@@ -33,6 +33,16 @@
 namespace livox {
 namespace lidar {
 
+namespace {
+
+// Preserve the existing worst-case retry allowance for each progress value,
+// independent of how quickly successful polling responses arrive.
+const std::chrono::milliseconds kProgressStallTimeout(
+    static_cast<uint64_t>(kGetProgressTryCountLimit) *
+    kGetProcessTryCountLimit * KDefaultTimeOut);
+
+}  // namespace
+
 struct LivoxLidarUpgrader::CallbackContext {
   explicit CallbackContext(LivoxLidarUpgrader* upgrader)
       : upgrader(upgrader), active_callbacks(0), stopping(false) {}
@@ -131,9 +141,15 @@ const FsmEventTable upgrade_event_table[] = {
 };
 
 LivoxLidarUpgrader::LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle)
+    : LivoxLidarUpgrader(firmware, handle, []() { return Clock::now(); }) {}
+
+LivoxLidarUpgrader::LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle,
+    const ClockNow& clock_now)
     : firmware_(firmware), read_offset_(0), read_length_(1024), handle_(handle), fsm_state_(0),
-      upgrade_error_(0), progress_(0), try_count_(0),
+      upgrade_error_(0), highest_progress_(0), try_count_(0),
+      nonterminal_start_count_(0),
       completion_state_(kUpgradeNotStarted),
+      clock_now_(clock_now),
       callback_context_(new CallbackContext(this)) {}
 
 LivoxLidarUpgrader::~LivoxLidarUpgrader() {
@@ -172,6 +188,7 @@ bool LivoxLidarUpgrader::StartUpgradeLivoxLidar(
       return false;
     }
     completion_state_ = kUpgradeRunning;
+    upgrade_deadline_ = CalculateUpgradeDeadline(clock_now_());
   }
   try {
     upgrade_thread_ = launch_worker(this);
@@ -189,6 +206,11 @@ void LivoxLidarUpgrader::FsmEventHandler(LivoxLidarFsmEvent event, uint8_t progr
     std::lock_guard<std::mutex> lock(completion_mutex_);
     if (completion_state_ != kUpgradeRunning) {
       return;
+    }
+    if (event != kLivoxLidarEventTimeout && event != kLivoxLidarEventErr &&
+        clock_now_() >= upgrade_deadline_) {
+      event = kLivoxLidarEventTimeout;
+      progress = 100;
     }
     if (event == kLivoxLidarEventTimeout || event == kLivoxLidarEventErr) {
       fsm_state_ = event == kLivoxLidarEventTimeout ? kLivoxLidarUpgradeTimeout : kLivoxLidarUpgradeErr;
@@ -227,7 +249,7 @@ void LivoxLidarUpgrader::FsmEventHandler(LivoxLidarFsmEvent event, uint8_t progr
 livox_status LivoxLidarUpgrader::StartUpgrade() {
   read_offset_ = 0;
   upgrade_error_ = 0;
-  progress_ = 0;
+  highest_progress_ = 0;
 
   uint8_t request_buf[1024] = { 0 };
   LivoxLidarStartUpgradeRequest *request = (LivoxLidarStartUpgradeRequest *)request_buf;
@@ -346,6 +368,24 @@ void LivoxLidarUpgrader::StopCallbacks() {
   });
 }
 
+LivoxLidarUpgrader::Clock::time_point LivoxLidarUpgrader::CalculateUpgradeDeadline(
+    Clock::time_point started_at) const {
+  const uint64_t transfer_commands =
+      (static_cast<uint64_t>(firmware_.header_.firmware_length) + read_length_ - 1u) /
+      read_length_;
+  // Start can consume both transport and responsive-busy budgets; completion
+  // and reboot each retain their existing general retry budget.
+  const uint64_t fixed_stage_commands = 4u * kGeneralTryCountLimit;
+  // Every sub-100 value retains a full elapsed-time stall allowance.
+  const uint64_t progress_budget_ms = 100u * kProgressStallTimeout.count();
+  const uint64_t command_budget =
+      fixed_stage_commands + transfer_commands * kGeneralTryCountLimit;
+  const uint64_t erase_wait_budget_ms =
+      static_cast<uint64_t>(kGeneralTryCountLimit) * 1000u;
+  return started_at + std::chrono::milliseconds(
+      command_budget * KDefaultTimeOut + progress_budget_ms + erase_wait_budget_ms);
+}
+
 int32_t LivoxLidarUpgrader::LivoxLidarFsmStateChange(LivoxLidarFsmEvent event) {
   std::lock_guard<std::mutex> lock(completion_mutex_);
   if (event < kLivoxLidarEventUndef) {
@@ -366,21 +406,34 @@ void LivoxLidarUpgrader::StartUpgradeResponseHandler(livox_status status, uint32
   }
 
   if (status == kLivoxLidarStatusSuccess) {
-    upgrade->try_count_ = 0;
     printf("Start upgrade the livox_lidar[%u]\r\n", handle);
     if (response->ret_code) {
       if (response->ret_code == kSystemIsNotReady) {
-        printf("Start upgrade failed, the livox_lidar[%u] is busy, try again!\r\n", handle);
-        upgrade->FsmEventHandler(kLivoxLidarEventRequestUpgrade, 10);
+        ++upgrade->nonterminal_start_count_;
+        if (upgrade->nonterminal_start_count_ < kGeneralTryCountLimit) {
+          printf("Start upgrade failed, the livox_lidar[%u] is busy, try again!\r\n", handle);
+          upgrade->FsmEventHandler(kLivoxLidarEventRequestUpgrade, 10);
+        } else {
+          printf("Start upgrade failed, the livox_lidar[%u] remained busy! exit!\r\n", handle);
+          upgrade->FsmEventHandler(kLivoxLidarEventTimeout, 100);
+        }
       } else if (response->ret_code == EraseFirmware) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        printf("Start upgrade, erase livox_lidar[%u] firmware!\r\n", handle);
-        upgrade->FsmEventHandler(kLivoxLidarEventRequestUpgrade, 10);
+        ++upgrade->nonterminal_start_count_;
+        if (upgrade->nonterminal_start_count_ < kGeneralTryCountLimit) {
+          std::this_thread::sleep_for(std::chrono::seconds(1));
+          printf("Start upgrade, erase livox_lidar[%u] firmware!\r\n", handle);
+          upgrade->FsmEventHandler(kLivoxLidarEventRequestUpgrade, 10);
+        } else {
+          printf("Start upgrade failed, the livox_lidar[%u] remained erasing! exit!\r\n", handle);
+          upgrade->FsmEventHandler(kLivoxLidarEventTimeout, 100);
+        }
       } else {
         printf("Start upgrade failed, the livox_lidar[%u] ret_code[%d], try again!\r\n", handle, response->ret_code);
         upgrade->FsmEventHandler(kLivoxLidarEventErr, 100);
       }
     } else {
+      upgrade->try_count_ = 0;
+      upgrade->nonterminal_start_count_ = 0;
       printf("Start upgrade succ, the livox_lidar[%u] start to xfer data!\r\n", handle);
       upgrade->FsmEventHandler(kLivoxLidarEventXferFirmware, 20);
     }
@@ -447,6 +500,7 @@ void LivoxLidarUpgrader::CompleteXferFirmwareResponseHandler(livox_status status
       upgrade->FsmEventHandler(kLivoxLidarEventErr, 100);
     } else {
       printf("The livox_lidar[%u] complete xfer succ.\n", handle);
+      upgrade->progress_stall_deadline_ = upgrade->clock_now_() + kProgressStallTimeout;
       upgrade->FsmEventHandler(kLivoxLidarEventGetUpgradeProgress, 50);
     }
   } else {
@@ -476,8 +530,18 @@ void LivoxLidarUpgrader::GetProgressResponseHandler(livox_status status, uint32_
       upgrade->FsmEventHandler(kLivoxLidarEventErr, 100);
     } else {
       if (response->progress < 100) {
+        const Clock::time_point now = upgrade->clock_now_();
+        if (response->progress > upgrade->highest_progress_) {
+          upgrade->highest_progress_ = response->progress;
+          upgrade->progress_stall_deadline_ = now + kProgressStallTimeout;
+        }
         printf("The livox_lidar[%u] get progress[%u]\r\n", handle, response->progress);
-        upgrade->FsmEventHandler(kLivoxLidarEventGetUpgradeProgress, response->progress/2 + 50);
+        if (now < upgrade->progress_stall_deadline_) {
+          upgrade->FsmEventHandler(kLivoxLidarEventGetUpgradeProgress, response->progress/2 + 50);
+        } else {
+          printf("Get progress failed, the livox_lidar[%u] progress stalled! exit!\r\n", handle);
+          upgrade->FsmEventHandler(kLivoxLidarEventTimeout, 100);
+        }
       } else {
         printf("The livox_lidar[%u] Get progress[%u]\r\n", handle, response->progress);
         upgrade->FsmEventHandler(kLivoxLidarEventComplete, 100);
@@ -487,7 +551,7 @@ void LivoxLidarUpgrader::GetProgressResponseHandler(livox_status status, uint32_
     //printf("Get progress failed, the livox_lidar[%d] get progress timeout, try_count:%d, try again!\r\n", handle, upgrade->try_count_);
     ++upgrade->try_count_;
     if (upgrade->try_count_ < kGetProcessTryCountLimit) {
-      upgrade->FsmEventHandler(kLivoxLidarEventGetUpgradeProgress, upgrade->progress_/2 + 50);
+      upgrade->FsmEventHandler(kLivoxLidarEventGetUpgradeProgress, upgrade->highest_progress_/2 + 50);
     } else {
       upgrade->try_count_ = 0;
       upgrade->FsmEventHandler(kLivoxLidarEventErr, 100);
