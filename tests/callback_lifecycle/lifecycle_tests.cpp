@@ -3,11 +3,13 @@
 #include "debug_point_cloud_handler/debug_point_cloud_manager.h"
 #include "logger_handler/logger_manager.h"
 #include "comm/comm_port.h"
+#include "spdlog/sinks/ostream_sink.h"
 #include <array>
 #include <condition_variable>
 #include <cstring>
 #include <future>
 #include <iostream>
+#include <sstream>
 
 using namespace livox::lidar;
 namespace livox { namespace lidar {
@@ -253,8 +255,13 @@ void TestSession(const char* directory, bool stress) {
   cfg.lidar_log_cache_size = 1;
   Require(std::strlen(directory) < sizeof(cfg.lidar_log_path), "output path fits the public config");
   std::strcpy(cfg.lidar_log_path, directory);
+  const auto host_console = spdlog::get("console");
   Require(LivoxLidarSdkInit(nullptr, "127.0.0.1", &cfg), "initialize a whole SDK session");
-  logger->set_level(spdlog::level::off);
+  if (host_console) {
+    Require(logger == host_console, "SDK borrows the host console during init");
+  } else {
+    logger->set_level(spdlog::level::off);
+  }
   if (stress) { TestThreadStop(); TestRegistration(); TestDiagnosticManagers(directory); }
   const auto threads = DeviceManagerTestPeer::Threads();
   std::array<Timer, 3> timers;
@@ -303,13 +310,43 @@ void TestSession(const char* directory, bool stress) {
 }
 int main(int argc, char** argv) {
   Require(argc == 2, "provide an output directory");
+  std::ostringstream host_output;
+  const auto host_sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(host_output);
+  const auto host_sentinel = std::make_shared<spdlog::logger>("host-sentinel", host_sink);
+  host_sentinel->set_level(spdlog::level::info);
+  spdlog::register_logger(host_sentinel);
+  const auto host_default = spdlog::default_logger();
+
+  const auto check_host_logging = [&] {
+    const auto registered = spdlog::get(host_sentinel->name());
+    Require(registered == host_sentinel, "host logger remains registered after SDK cleanup");
+    Require(spdlog::default_logger() == host_default, "host default logger survives SDK cleanup");
+    Require(!logger, "SDK releases its logging handle during cleanup");
+    host_output.str("");
+    registered->info("host logger is still usable");
+    Require(host_output.str().find("host logger is still usable") != std::string::npos,
+            "host logger still writes to its sink");
+  };
+
   TestSession(argv[1], true);
+  check_host_logging();
+
+  const auto host_console = std::make_shared<spdlog::logger>("console", host_sink);
+  host_console->set_level(spdlog::level::warn);
+  spdlog::register_logger(host_console);
+
   lifecycle_test::fail_socket.store(true);
   Require(!LivoxLidarSdkInit(nullptr, "127.0.0.1"), "socket failure rejects partial initialization");
   for (const auto& thread : DeviceManagerTestPeer::Threads())
     Require(thread.expired(), "failed initialization drains and releases all three I/O threads");
   Require(lifecycle_test::live_sockets.load() == 0, "failed initialization retains no sockets");
+  check_host_logging();
   lifecycle_test::fail_socket.store(false);
   TestSession(argv[1], false);
+  check_host_logging();
+  Require(spdlog::get("console") == host_console, "host console remains registered across cycles");
+  Require(host_console->level() == spdlog::level::warn, "SDK preserves the host console level");
+  spdlog::drop(host_console->name());
+  spdlog::drop(host_sentinel->name());
   std::cout << "callback and I/O lifecycle regressions passed\n";
 }

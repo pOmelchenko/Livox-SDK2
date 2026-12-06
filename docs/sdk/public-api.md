@@ -42,6 +42,12 @@ joins diagnostic writers and releases sockets and poll backends. Failed
 initialization also releases partially created resources. Repeated
 uninitialization is safe; a later initialization creates new I/O loops.
 
+The SDK uses an existing `console` logger when an application has registered
+one in the shared spdlog registry. Otherwise the SDK creates a private logger
+with the configured console and rotating-file sinks. SDK shutdown and failed
+initialization release the SDK's logging handle and preserve the application's
+logger registrations and default logger.
+
 ## Asynchronous callbacks
 
 The API exposes callbacks for point-cloud packets, IMU packets, device
