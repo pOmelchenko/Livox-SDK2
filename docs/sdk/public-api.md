@@ -87,6 +87,10 @@ or a command submission fails without delivering a callback, the device's
 progress observer receives `kLivoxLidarEventErr`. A worker launch failure can
 invoke that observer on the thread calling `UpgradeLivoxLidars`.
 
+If every reboot command attempt times out, the upgrade reports
+`kLivoxLidarEventTimeout` and fails. Successful completion still requires an
+acknowledged reboot; exhausting retries is not treated as confirmation.
+
 `SetLivoxLidarUpgradeFirmwarePath` accepts a package only when its CRC-valid
 header declares a nonempty payload no larger than 128 MiB and the file contains
 exactly that payload followed by one firmware tail. Truncated packages and

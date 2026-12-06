@@ -286,6 +286,53 @@ void CheckCommandSubmissionFailures(Firmware& firmware) {
   reject_transfer = false;
 }
 
+void CheckRebootTimeoutFailure(Firmware& firmware) {
+  std::mutex mutex;
+  std::vector<LivoxLidarFsmEvent> events;
+  LivoxLidarUpgrader upgrader(firmware, kHandle);
+  upgrader.AddUpgradeProgressObserver([&](uint32_t, LivoxLidarUpgradeState state) {
+    std::lock_guard<std::mutex> lock(mutex);
+    events.push_back(state.state);
+  });
+
+  Check(upgrader.StartUpgradeLivoxLidar(),
+        "worker starts for reboot timeout checks");
+  std::shared_ptr<CommandCallback> callback =
+      TakeCallback(PendingCommand::kStart);
+  LivoxLidarStartUpgradeResponse start_response = {};
+  Deliver(callback, &start_response);
+
+  callback = TakeCallback(PendingCommand::kTransfer);
+  LivoxLidarXferFirmwareResponse transfer_response = {};
+  Deliver(callback, &transfer_response);
+
+  callback = TakeCallback(PendingCommand::kCompleteTransfer);
+  LivoxLidarCompleteXferFirmwareResponse complete_response = {};
+  Deliver(callback, &complete_response);
+
+  callback = TakeCallback(PendingCommand::kProgress);
+  LivoxLidarGetUpgradeProgressResponse progress_response = {};
+  progress_response.progress = 100;
+  Deliver(callback, &progress_response);
+
+  for (uint32_t attempt = 0; attempt < kGeneralTryCountLimit; ++attempt) {
+    callback = TakeCallback(PendingCommand::kReboot);
+    (*callback)(kLivoxLidarStatusTimeout, kHandle, nullptr);
+  }
+
+  Check(upgrader.IsUpgradeError(),
+        "exhausted reboot timeouts publish terminal failure");
+  Check(!upgrader.IsUpgradeComplete(),
+        "exhausted reboot timeouts never publish success");
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    Check(std::count(events.begin(), events.end(), kLivoxLidarEventTimeout) == 1,
+          "timeout exhaustion reports one terminal timeout event");
+    Check(std::count(events.begin(), events.end(), kLivoxLidarEventReinit) == 0,
+          "timeout exhaustion never reports reinitialization");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +474,7 @@ int main() {
 
   CheckWorkerCreationFailure(firmware);
   CheckCommandSubmissionFailures(firmware);
+  CheckRebootTimeoutFailure(firmware);
 
   if (failures != 0) {
     std::cerr << failures << " upgrade lifecycle test(s) failed\n";
