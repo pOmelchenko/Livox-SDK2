@@ -25,6 +25,7 @@
 #ifndef LIVOX_LIDAR_UPGRADER_H_
 #define LIVOX_LIDAR_UPGRADER_H_
 
+#include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <functional>
@@ -44,9 +45,13 @@ static const uint8_t EraseFirmware = 0x34;
 
 class LivoxLidarUpgrader {
  public:  
+  using Clock = std::chrono::steady_clock;
+  using ClockNow = std::function<Clock::time_point()>;
   using UpgradeProgressCallback = std::function<void(uint32_t handle, LivoxLidarUpgradeState state)>;
 
   LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle);
+  LivoxLidarUpgrader(const Firmware& firmware, const uint32_t handle,
+      const ClockNow& clock_now);
   ~LivoxLidarUpgrader();
   LivoxLidarUpgrader(const LivoxLidarUpgrader&) = delete;
   LivoxLidarUpgrader& operator=(const LivoxLidarUpgrader&) = delete;
@@ -93,6 +98,7 @@ class LivoxLidarUpgrader {
   void WaitForUpgradeCompletion();
   void PublishTerminalState(CompletionState result);
   void StopCallbacks();
+  Clock::time_point CalculateUpgradeDeadline(Clock::time_point started_at) const;
 
   const Firmware& firmware_;
   uint32_t read_offset_;
@@ -101,14 +107,18 @@ class LivoxLidarUpgrader {
   uint32_t fsm_state_;
 
   uint32_t upgrade_error_;
-  uint8_t progress_;
+  uint8_t highest_progress_;
 
   uint32_t try_count_;
+  uint32_t nonterminal_start_count_;
   std::thread upgrade_thread_;
   UpgradeProgressCallback observer_;
   std::mutex completion_mutex_;
   std::condition_variable completion_cv_;
   CompletionState completion_state_;
+  ClockNow clock_now_;
+  Clock::time_point upgrade_deadline_;
+  Clock::time_point progress_stall_deadline_;
   std::shared_ptr<CallbackContext> callback_context_;
 };
 

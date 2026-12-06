@@ -49,7 +49,11 @@ also covers worker launch failure and both forms of send failure (with an
 inline retry callback and without a callback), plus exhausted reboot timeouts
 as a terminal failure. It then destroys the upgrader while retaining a terminal callback and
 checks that late delivery is detached from the released object. No network or
-device is contacted. Firmware parser cases require an exact header, nonempty
+device is contacted. Injected steady-clock cases cover repeated busy/erase
+responses, rapid unchanged progress, the elapsed-time stall boundary, strict
+progress advances and regressions, and the overall session deadline. They also
+verify successful completion after repeated progress replies and preserve the
+reboot-timeout failure checks. Firmware parser cases require an exact header, nonempty
 payload, and tail layout; reject payloads above 128 MiB, truncation, and trailing
 bytes; and check that a rejected replacement cannot expose a prior payload.
 
