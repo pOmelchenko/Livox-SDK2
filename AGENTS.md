@@ -29,3 +29,20 @@ repository. Follow the stricter requirement when instructions overlap.
    A pull-request title, description, or review summary is not a commit message.
    Report validation commands and exit results only when actually observed;
    unavailable commit evidence is a review limitation, not a contract failure.
+
+## Consumer project handoff
+
+For authorized Scann3r work, keep the qualified issue and its PR here.
+Check both original URLs in [Project 3](https://github.com/users/pOmelchenko/projects/3)
+before adding missing cards. Verify Status, Priority and one Subproject by
+outcome on each. SDK contracts usually belong to Platform and contribution
+tooling to Infrastructure. Preserve manual fields. Report any access gaps
+without changing credentials. Standalone contributions follow the local
+intake and review contract without requiring a consumer checkout.
+
+Keep independent integration and physical acceptance with the consumer.
+Link a required result across repositories when authorized. Never expose
+private consumer evidence. An SDK merge does not update a consumer pin or
+qualify that deployment. Use `Refs #N` while SDK acceptance remains open and
+check the issue separately after merge. Preserve the draft, current-head
+review and commit requirements above.
