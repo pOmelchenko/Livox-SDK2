@@ -29,3 +29,15 @@ repository. Follow the stricter requirement when instructions overlap.
    A pull-request title, description, or review summary is not a commit message.
    Report validation commands and exit results only when actually observed;
    unavailable commit evidence is a review limitation, not a contract failure.
+
+## SDK issue ownership
+
+Reuse the qualified issue for the same SDK outcome. Link the draft pull
+request to that issue. Use `Refs #N` while acceptance remains open and
+record outstanding checks on the issue. After merge, verify the result
+against the issue criteria and link the tested revision and evidence.
+
+Keep these steps local to the SDK repository. Applications that consume
+the SDK manage their own tracking, revision selection and deployment
+tests. An SDK merge alone cannot establish application compatibility.
+Keep private deployment details out of public records.
