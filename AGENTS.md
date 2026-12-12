@@ -30,19 +30,14 @@ repository. Follow the stricter requirement when instructions overlap.
    Report validation commands and exit results only when actually observed;
    unavailable commit evidence is a review limitation, not a contract failure.
 
-## Consumer project handoff
+## SDK issue ownership
 
-For authorized Scann3r work, keep the qualified issue and its PR here.
-Check both original URLs in [Project 3](https://github.com/users/pOmelchenko/projects/3)
-before adding missing cards. Verify Status, Priority and one Subproject by
-outcome on each. SDK contracts usually belong to Platform and contribution
-tooling to Infrastructure. Preserve manual fields. Report any access gaps
-without changing credentials. Standalone contributions follow the local
-intake and review contract without requiring a consumer checkout.
+Reuse the qualified issue for the same SDK outcome. Link the draft pull
+request to that issue. Use `Refs #N` while acceptance remains open and
+record outstanding checks on the issue. After merge, verify the result
+against the issue criteria and link the tested revision and evidence.
 
-Keep independent integration and physical acceptance with the consumer.
-Link a required result across repositories when authorized. Never expose
-private consumer evidence. An SDK merge does not update a consumer pin or
-qualify that deployment. Use `Refs #N` while SDK acceptance remains open and
-check the issue separately after merge. Preserve the draft, current-head
-review and commit requirements above.
+Keep these steps local to the SDK repository. Applications that consume
+the SDK manage their own tracking, revision selection and deployment
+tests. An SDK merge alone cannot establish application compatibility.
+Keep private deployment details out of public records.
