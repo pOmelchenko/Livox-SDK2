@@ -21,17 +21,27 @@ any applicable release record.
 
 ## 2. Build
 
-The commands below require CMake 3.13 or newer and a compiler with C++11
-support. The SDK declares CMake 3.0 as its minimum. Use the legacy
-source/build-directory syntax with CMake versions before 3.13.
+The SDK and samples require CMake 3.10 or newer and a C++11 compiler.
+Start in the repository root with a fresh build directory.
+
+With CMake 3.13 or newer, use `-S` and `-B` to select the source and build
+directories.
 
 ```sh
 cmake -S . -B build
 cmake --build build --parallel
 ```
 
-The default build includes the SDK libraries and repository samples. Installing
-system-wide is optional:
+With CMake 3.10 through 3.12, configure from inside the build directory.
+
+```sh
+mkdir build
+(cd build && cmake ..)
+cmake --build build
+```
+
+Both command sequences build the SDK libraries and samples. To install the
+SDK, run the optional install target from the repository root.
 
 ```sh
 cmake --build build --target install

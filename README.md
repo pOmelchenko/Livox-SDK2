@@ -33,8 +33,9 @@ Official communication-protocol references:
 
 ## Quick start
 
-Prerequisites and qualified platform boundaries are documented in
-[supported platforms](docs/sdk/supported-platforms.md).
+The SDK requires CMake 3.10 or newer. The commands below use CMake 3.13 or
+newer. See the [build instructions for CMake 3.10–3.12](docs/sdk/getting-started.md#2-build)
+and [supported platforms](docs/sdk/supported-platforms.md).
 
 ```sh
 git clone https://github.com/pOmelchenko/Livox-SDK2.git
