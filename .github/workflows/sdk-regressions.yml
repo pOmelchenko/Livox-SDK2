@@ -71,6 +71,15 @@ jobs:
           ctest --test-dir build/sdk-regressions
           -C Release --output-on-failure --no-tests=error
 
+      - name: Build standalone SDK libraries and samples on macOS
+        if: runner.os == 'macOS'
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          "$CXX" --version
+          cmake -S . -B build/sdk -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/sdk --config Release --parallel 4
+
   callback-lifecycle-sanitizers:
     name: Callback lifecycle (${{ matrix.sanitizer }})
     runs-on: ubuntu-24.04
