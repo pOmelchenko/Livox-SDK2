@@ -21,6 +21,11 @@ data-handler, discovery-response, GPRMC-validation, logger-path,
 logger-payload, SDK-protocol, state-info, and FastCRC regressions. Their
 standalone entrypoints remain available for focused platform work.
 
+The macOS job also builds the [standalone SDK](../docs/sdk/getting-started.md#2-build)
+from the repository root. This checks both libraries and all sample executables
+with the compiler flags users get by default. AppleClang reports warnings
+without promoting them to errors. The job builds the samples without running them.
+
 ## Callback lifecycle regressions
 
 `callback_lifecycle/` exercises the public initialization/uninitialization facade
