@@ -18,11 +18,16 @@ These statements describe inherited project intent. They are not evidence that
 every combination, device family, firmware, generator, or downstream commit was
 tested.
 
-The SDK declares `cmake_minimum_required(VERSION 3.0...3.10)`. The 3.0
-minimum is preserved, and the 3.10 policy version lets CMake 4 configure the
-SDK with the standard quick-start command and avoids the deprecation warning
-for older policy versions. CMake versions before 3.12 use the 3.0 minimum for
-policy selection.
+## Downstream build requirements
+
+The SDK and samples require CMake 3.10 or newer. Upgrade older installations
+before configuring the project. CMake 3.0 lacks the `target_sources` command
+used by the SDK.
+
+The quick-start `-S` and `-B` options require CMake 3.13 or newer. The
+[build guide](getting-started.md#2-build) also covers CMake 3.10 through 3.12.
+The separate [regression suite](../../tests/README.md) requires CMake 3.20
+or newer.
 
 ## Source portability
 
